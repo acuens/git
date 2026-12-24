@@ -955,6 +955,37 @@ def part_audit():
             bad(ag(t.a, "commit", "--allow-empty", "-m", "x"), "a merge with a tag")
         t.do(lambda r: os.remove(os.path.join(r, ".git", "MERGE_HEAD")))
     head(head_was)
+    # R3-P1-01: a commit where the history is cut has no parents, and what takes its place has none
+    c = Twin("audit-cut")
+    c.put("a", "1\n"), c("add", "a"), c("commit", "-q", "-m", "1"), c.put("a", "2\n"), c("commit", "-q", "-a", "-m", "2")
+    one, two, files = (gt(c.a, "rev-parse", x).out.decode().strip() for x in ("HEAD^", "HEAD", "HEAD^{tree}"))
+    cut = ""
+    for parents in ((one,), ("7" * 40,), (one, "7" * 40), (one, files), (one, two)):
+        data = ("tree %s\n%s%s" % (files, "".join("parent %s\n" % p for p in parents), person)).encode()
+        it = [gt(r, "hash-object", "-t", "commit", "-w", "--stdin", "--literally", data=data).out.decode().strip() for r in (c.a, c.b)][0]
+        cut += it + "\n"
+        c.do(lambda r: (gt(r, "update-ref", "HEAD", it), write(r, ".git/shallow", cut)))
+        c("commit", "--amend", "-m", "x"), c("log", "--format=%H.%P.%s"), c("rev-parse", "HEAD^"), c.state(deep=True), fsck(c.b, "git, at the cut")
+        same("what is cut", read(c.a, ".git/shallow"), read(c.b, ".git/shallow"))
+    for empty in (["rm", "-q", "--cached", "a"], ["add", "-N", "a"]):  # the first commit of all, without files
+        c(*empty), c("commit", "--amend", "-m", "y"), c.state(), c("commit", "--amend", "-m", "y", "a") if empty[0] == "add" else None
+    c("rm", "-q", "--cached", "a"), c("commit", "--amend", "--allow-empty", "-m", "z"), c.state(deep=True)
+    # R3-P1-02: MERGE_HEAD, all of it or nothing
+    c.do(lambda r: (gt(r, "update-ref", "HEAD", two), gt(r, "reset", "-q", "--hard")))
+    more = [[gt(r, "commit-tree", "-p", one, "-m", m, files).out.decode().strip() for r in (c.a, c.b)][0] for m in ("m1", "m2")]
+    for text in ("%s\n%s\n", "%s\n%s"):
+        c.do(lambda r: (gt(r, "reset", "-q", "--hard", two), write(r, ".git/MERGE_HEAD", text % tuple(more)))), c("commit", "-m", "x"), c.state(), c("log", "-1", "--format=%P")
+    c.do(lambda r: gt(r, "reset", "-q", "--hard", two))
+
+    def merging(text):
+        c.do(lambda r: write(r, ".git/MERGE_HEAD", text))
+    for text in ("\n", "corrupt\n", more[0] + " x\n", more[0] + "\n\n", more[0] + more[1] + "\n", more[0] + "\ncorrupt\n", more[0] + "\n" + files + "\n"):
+        merging(text), c("commit", "-m", "x"), c.state()
+        same("MERGE_HEAD stays, %r" % text, *(read(r, ".git/MERGE_HEAD") for r in (c.a, c.b)))
+    for text in ("", more[0][:12] + "\n", "refs/heads/main\n"):  # git takes what names a commit, and nothing for no merge
+        merging(text), bad(ag(c.a, "commit", "-m", "x"), "MERGE_HEAD is %r" % text), same("it stays", read(c.a, ".git/MERGE_HEAD"), text.encode())
+    merging("%s\r\n%s\r\n" % tuple(more)), ok(ag(c.a, "commit", "-m", "x"), "MERGE_HEAD of another editor")  # git does not
+    same("all of its parents", gt(c.a, "log", "-1", "--format=%P").out.strip(), " ".join([two] + more).encode()), fsck(c.a, "a merge of three")
     # A-R1-P1-1: what names an object says of what type it is
     r = os.path.join(WORK, "audit", "types")
     new_repo(r, gt)
@@ -989,10 +1020,25 @@ def part_audit():
             write(r, ".git/HEAD", line + "\n")
             x, y = ag(r, "fsck", "--strict"), gt(r, "fsck", "--strict")
             check(x.rc and y.rc and b"HEAD is no commit" in x.err and b"HEAD: not a commit" in y.err if kind != "commit" else not x.rc, "fsck, HEAD is %s, a %s: %r %r" % (line, kind, x, y))
-    for line in ("ref: refs/heads/none", "ref: refs/tags/none", "1" * 40):  # not yet born, and nothing
+    for line in ("ref: refs/heads/none", "ref: refs/tags/none", "1" * 40, "0" * 40):  # not yet born, and nothing
         write(r, ".git/HEAD", line + "\n")
         x, y = ag(r, "fsck", "--strict"), gt(r, "fsck", "--strict")
         check((x.rc == 0) == (line == "ref: refs/heads/none") and (x.rc == 0) == (y.rc == 0), "fsck, HEAD is %s: %r %r" % (line, x, y))
+    # R3-P1-03: zeros name nothing, wherever they stand
+    write(r, ".git/HEAD", "ref: refs/heads/none\n"), gt(r, "update-ref", "-d", "refs/tags/x")
+    for name in ("refs/heads/none", "refs/heads/z", "refs/tags/z"):
+        write(r, ".git/" + name, "0" * 40 + "\n")
+        x, y = ag(r, "fsck", "--strict"), gt(r, "fsck", "--strict")
+        check(x.rc and y.rc, "fsck, zeros in %s: %r %r" % (name, x, y)), os.remove(os.path.join(r, ".git", *name.split("/")))
+    for kind, data in (("commit", "tree %s\n%s" % ("0" * 40, person)), ("commit", "tree %s\nparent %s\n%s" % (ids["tree"], "0" * 40, person)), ("tag", tagged("z", "0" * 40, "commit").decode())):
+        it = put(kind, data.encode())
+        for reached in (False, True):
+            if reached:
+                write(r, ".git/refs/tags/z", it + "\n")
+            x, y = ag(r, "fsck", "--strict"), gt(r, "fsck", "--strict")
+            check((x.rc != 0) == (y.rc != 0) == reached and (it.encode() in x.err) == reached, "fsck, zeros in a %s, %r: %r %r" % (kind, reached, x, y))
+        path = os.path.join(r, ".git", "objects", it[:2], it[2:])
+        os.remove(os.path.join(r, ".git", "refs", "tags", "z")), os.chmod(path, stat.S_IWRITE | stat.S_IREAD), os.remove(path)
 
 
 PARTS = ["twin", "walk", "diffs", "paths", "ignore", "packs", "revs", "archive", "local", "http", "config", "audit"]

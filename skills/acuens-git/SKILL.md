@@ -115,6 +115,8 @@ none. Bytes that are not UTF-8 become U+FFFD.
   tags are followed 64 deep.
 - A commit whose tree is missing or is no tree is refused, by `reset --soft` too, and so is a branch that names no
   commit but a tag, say. When `HEAD` is one of these, `checkout -f` and `reset --hard` do not lead away from it.
+- `.git/MERGE_HEAD` is read as a whole or `commit` fails: a commit's full name on each line, which may end in CR LF.
+  An empty file or another name of a commit is refused, too.
 - `config` writes a value that ends in a vertical tab or a form feed in quotes.
 - `gc` packs everything that is in use and removes what has been out of use for two weeks (`--prune=now`: at once,
   when nobody else is writing).

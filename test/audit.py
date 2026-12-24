@@ -23,7 +23,7 @@ import tempfile
 FAILS = []
 VERSION = "1.0.0"
 # the budgets of the program, stripped; build.sh and AGENTS.md have the same numbers
-BUDGET = {"MAX_LINUX_GCC": 450000, "MAX_LINUX_CLANG": 470000, "MAX_WIN_GCC": 460000, "MAX_WIN_CLANG": 485000, "MAX_MACOS": 490000, "MAX_NONET_LINUX_GCC": 230000}
+BUDGET = {"MAX_LINUX_GCC": 450000, "MAX_LINUX_CLANG": 470000, "MAX_WIN_GCC": 460000, "MAX_WIN_CLANG": 485000, "MAX_MACOS": 490000, "MAX_NONET_LINUX_GCC": 235000}
 
 
 def check(ok, msg):

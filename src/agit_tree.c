@@ -771,10 +771,10 @@ void ag_cmd_commit(agit *g, ag_args *a) {
         if (!has_head) ag_fail(g, AGIT_ERR_NOTFOUND, "there is no commit yet to amend");
         ag_get_obj(g, &head, AGIT_COMMIT, &obj);
         ag_commit_parse(g, &obj, &old);
-        parents = old.parents, n = old.n_parents;
-        for (i = 0; i < n; i++)
-            if (!i || !ag_is_shallow(g, &head)) tree_of(g, &parents[i], i ? 0 : &base);
-        if (n == 1 && !empty && ag_oid_eq(&base, &tree)) ag_fail(g, AGIT_ERR, "the commit would be empty now; --allow-empty makes it, 'reset HEAD^' removes it");
+        if (!ag_is_shallow(g, &head)) parents = old.parents, n = old.n_parents; /* where the history is cut, it begins */
+        for (i = 0; i < n; i++) tree_of(g, &parents[i], i ? 0 : &base);
+        if (!n) agit_hash_object(AGIT_TREE, "", 0, &base);
+        if (n < 2 && !empty && ag_oid_eq(&base, &tree)) ag_fail(g, AGIT_ERR, "the commit would be empty now; --allow-empty makes it, 'reset HEAD^' removes it");
         if (!has_msg) ag_put(g, &msg, old.msg, old.msg_n), has_msg = 1;
         if (!reset_author) { /* the author stays, or with --author at least the date */
             if (old.author.whole < (date ? 1 : 2)) ag_fail(g, AGIT_ERR_CORRUPT, "the commit %H has a damaged author: see --reset-author", &head);
@@ -786,11 +786,17 @@ void ag_cmd_commit(agit *g, ag_args *a) {
             AG_ROOM(g, parents, n, cap, agit_oid);
             parents[n++] = head;
         }
-        text = state(g, "MERGE_HEAD") ? ag_slurp(g, ag_str(g, "%s/MERGE_HEAD", g->dir), 65536, 0) : 0;
-        for (; text && ag_oid_hex(text, &id); text += 40 + (text[40] == '\n')) {
-            tree_of(g, &id, 0);
-            AG_ROOM(g, parents, n, cap, agit_oid);
-            parents[n++] = id;
+        if (state(g, "MERGE_HEAD")) { /* a commit on each line, and nothing else: the merge ends below */
+            size_t size = 0;
+            const char *s = ag_slurp(g, ag_str(g, "%s/MERGE_HEAD", g->dir), 65536, &size), *start = s;
+            do {
+                if (!s || !ag_oid_hex(s, &id)) ag_fail(g, AGIT_ERR_CORRUPT, "MERGE_HEAD is corrupt");
+                s += 40, s += *s == '\r';
+                if ((size_t)(s - start) < size && *s++ != '\n') ag_fail(g, AGIT_ERR_CORRUPT, "MERGE_HEAD is corrupt");
+                tree_of(g, &id, 0);
+                AG_ROOM(g, parents, n, cap, agit_oid);
+                parents[n++] = id;
+            } while ((size_t)(s - start) < size);
         }
         if (n > 1 && !has_msg && (text = ag_slurp(g, ag_str(g, "%s/MERGE_MSG", g->dir), 1 << 24, 0)) != 0) ag_puts(g, &msg, ag_clean_message(g, text, 1)), has_msg = 1;
         if (n < 2 && !empty && (has_head ? ag_oid_eq(&base, &tree) : !ix->n)) {

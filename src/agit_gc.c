@@ -198,6 +198,11 @@ static void read_pack(agit *g, void *arg) {
     ag_pack_verify(g, x->pk, packed_one, x->k);
 }
 
+static void reach(agit *g, const one *x, const agit_oid *id) {
+    if (ag_oid_zero(id)) complain(g, x->k, x->id, "it names an object that is all zeros"); /* add_id() leaves it out */
+    else add_id(g, &x->k->left, id);
+}
+
 static void follow(agit *g, void *arg) { /* what is reached must be there, and what it names is reached, too */
     const one *x = (const one *)arg;
     check *k = x->k;
@@ -222,13 +227,13 @@ static void follow(agit *g, void *arg) { /* what is reached must be there, and w
     } else if (o.type == AGIT_COMMIT) {
         ag_commit c;
         ag_commit_parse(g, &o, &c);
-        add_id(g, &k->left, &c.tree);
-        for (i = 0; i < c.n_parents && !ag_is_shallow(g, x->id); i++) add_id(g, &k->left, &c.parents[i]);
+        reach(g, x, &c.tree);
+        for (i = 0; i < c.n_parents && !ag_is_shallow(g, x->id); i++) reach(g, x, &c.parents[i]);
         ag_free(c.parents);
     } else {
         ag_tag t;
         ag_tag_parse(g, &o, &t);
-        add_id(g, &k->left, &t.id);
+        reach(g, x, &t.id);
     }
     ag_free(o.p);
 }
@@ -254,9 +259,28 @@ static void look_at_ref(agit *g, void *arg) {
     const int type = type_of(g, x->id, v);
     if (v & BROKEN) return;
     if (!x->path) { /* HEAD; when there is no such object, follow() says it */
-        if (type && type != AGIT_COMMIT) complain(g, x->k, x->id, "HEAD is no commit");
+        if (ag_oid_zero(x->id)) complain(g, x->k, x->id, "HEAD is all zeros"); /* but not this: add_id() leaves it out */
+        else if (type && type != AGIT_COMMIT) complain(g, x->k, x->id, "HEAD is no commit");
     } else if (!type) complain(g, x->k, x->id, ag_str(g, "the ref '%s' names it, but there is no such object", x->path));
     else if (type != AGIT_COMMIT && ag_starts(x->path, "refs/heads/")) complain(g, x->k, x->id, ag_str(g, "the branch '%s' is no commit", x->path));
+}
+
+static void look_at_refs(agit *g, void *arg) {
+    one x = *(const one *)arg;
+    size_t i, n = 0;
+    ag_ref_ent *refs = ag_refs(g, "refs/", &n);
+    if (g->bad_refs) complain(g, x.k, 0, "a ref is damaged");
+    for (i = 0; i < n; i++) x.id = &refs[i].id, x.path = refs[i].name, try_one(g, look_at_ref, &x);
+}
+
+static void look_at_head(agit *g, void *arg) {
+    one x = *(const one *)arg;
+    agit_oid id;
+    char *last;
+    const int there = ag_ref(g, "HEAD", &id, &last);
+    if (ag_starts(last, "refs/heads/")) return; /* a branch was looked at above, or is not yet born */
+    if (there) x.id = &id, x.path = 0, try_one(g, look_at_ref, &x);
+    else complain(g, x.k, 0, "HEAD is damaged");
 }
 
 static void find_roots(agit *g, void *arg) { roots(g, &((const one *)arg)->k->left); }
@@ -266,9 +290,7 @@ void ag_cmd_fsck(agit *g, ag_args *a) {
     check k;
     ag_pack *pk;
     size_t i, n = 0;
-    ag_ref_ent *refs;
     agit_oid id;
-    char *last;
     int dangling = 1, comma = 0;
     one x;
     memset(&k, 0, sizeof k), memset(&x, 0, sizeof x), memset(&id, 0, sizeof id);
@@ -294,16 +316,10 @@ void ag_cmd_fsck(agit *g, ag_args *a) {
         for (n = k.map.cap, i = 0; i < k.map.cap; i++)
             if (k.map.v[i] >> (SAID + 1)) id = k.map.k[i], x.id = &id, try_one(g, compare, &x);
     while (n != k.map.cap);
-    refs = ag_refs(g, "refs/", &n);
-    if (g->bad_refs) complain(g, &k, 0, "a ref is damaged");
-    for (i = 0; i < n; i++) x.id = &refs[i].id, x.path = refs[i].name, try_one(g, look_at_ref, &x);
-    i = (size_t)ag_ref(g, "HEAD", &id, &last);
-    if (!ag_starts(last, "refs/heads/")) { /* a branch was looked at above, or is not yet born */
-        if (i) x.id = &id, x.path = 0, try_one(g, look_at_ref, &x);
-        else complain(g, &k, 0, "HEAD is damaged");
-    }
     x.id = 0;
-    if (try_one(g, find_roots, &x)) dangling = 0; /* nobody knows */
+    if (try_one(g, look_at_refs, &x)) dangling = 0; /* nobody knows */
+    try_one(g, look_at_head, &x);
+    if (dangling && try_one(g, find_roots, &x)) dangling = 0;
     for (i = 0; i < k.left.n; i++) *ag_map_at(g, &k.map, &k.left.a[i], 1) |= USED;
     while (k.left.n) id = k.left.a[--k.left.n], x.id = &id, try_one(g, follow, &x);
     if (g->rt->json) ag_out(g, "],\"dangling\":[");
