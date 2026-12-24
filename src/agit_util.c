@@ -143,7 +143,7 @@ void ag_fail(agit *g, int code, const char *fmt, ...) {
     ag_vfmt(g, &b, fmt, ap);
     va_end(ap);
     n = AG_MIN(b.n, sizeof rt->msg - 1);
-    memcpy(rt->msg, b.p, n);
+    if (n) memcpy(rt->msg, b.p, n);
     rt->msg[n] = 0;
     rt->code = code;
     longjmp(rt->top->jb, 1);
@@ -204,11 +204,18 @@ void agit_free(agit *g) {
 const char *agit_error(const agit *g) { return g ? g->rt->msg : ""; }
 const char *agit_git_dir(const agit *g) { return g && g->dir ? g->dir : ""; }
 const char *agit_work_tree(const agit *g) { return g && g->work ? g->work : ""; }
-void agit_cancel(agit *g) { g->rt->cancel = 1; }
-void agit_abandon(agit *g) { ag_os_abandon(g->rt); }
-
-void agit_set_output(agit *g, agit_write_fn fn, void *ctx) { g->rt->write = fn, g->rt->write_ctx = ctx; }
-void agit_set_input(agit *g, agit_read_fn fn, void *ctx) { g->rt->read = fn, g->rt->read_ctx = ctx; }
+void agit_cancel(agit *g) {
+    if (g) g->rt->cancel = 1;
+}
+void agit_abandon(agit *g) {
+    if (g) ag_os_abandon(g->rt);
+}
+void agit_set_output(agit *g, agit_write_fn fn, void *ctx) {
+    if (g) g->rt->write = fn, g->rt->write_ctx = ctx;
+}
+void agit_set_input(agit *g, agit_read_fn fn, void *ctx) {
+    if (g) g->rt->read = fn, g->rt->read_ctx = ctx;
+}
 
 /* ------------------------------------------------------------------ characters */
 
@@ -330,7 +337,7 @@ static void put_json(agit *g, ag_buf *b, const char *s, size_t n) {
         }
         ag_put(g, b, s + from, i - from);
         if (!k) ag_puts(g, b, "\\ufffd");
-        else if (c < 32 && c != '\n' && c != '\t') ag_fmt(g, b, "\\u%04x", c);
+        else if (c == 127 || (c < 32 && c != '\n' && c != '\t')) ag_fmt(g, b, "\\u%04x", c);
         else ag_fmt(g, b, "\\%c", c == '\n' ? 'n' : c == '\t' ? 't' : (int)c);
         i += k ? k : 1;
         from = i;
@@ -815,30 +822,32 @@ static void relative(agit *g, ag_buf *b, int64_t t) {
 
 int ag_date_put(agit *g, ag_buf *b, ag_time when, const char *mode) {
     int64_t c[7];
-    int az, iso = ag_starts(mode, "iso"), strict = !strcmp(mode, "iso-strict") || !strcmp(mode, "iso8601-strict");
+    const int m = ag_pick("r=relative l=local u=unix w=raw s=short i=iso,iso8601 I=iso-strict,iso8601-strict m=rfc,rfc2822 d=default", mode);
+    int az;
     char sign;
-    if (!strcmp(mode, "relative")) {
+    if (m == 'r') {
         relative(g, b, when.t);
         return 1;
     }
-    if (!strcmp(mode, "local")) when.tz = ag_tz(when.t);
+    if (m == 'l') when.tz = ag_tz(when.t);
     az = when.tz < 0 ? -when.tz : when.tz;
     sign = when.tz < 0 ? '-' : '+';
     ag_civil(when.t + tz_seconds(when.tz), c);
-    if (!strcmp(mode, "unix")) ag_fmt(g, b, "%l", when.t);
-    else if (!strcmp(mode, "raw")) ag_fmt(g, b, "%l %c%04d", when.t, sign, az);
-    else if (iso || !strcmp(mode, "short")) {
+    if (m == 'u') ag_fmt(g, b, "%l", when.t);
+    else if (m == 'w') ag_fmt(g, b, "%l %c%04d", when.t, sign, az);
+    else if (m == 's' || m == 'i' || m == 'I') {
         ag_fmt(g, b, "%04l-%02l-%02l", c[0], c[1], c[2]);
-        if (iso) ag_fmt(g, b, "%c%02l:%02l:%02l", strict ? 'T' : ' ', c[3], c[4], c[5]);
-        if (iso && !strict) ag_fmt(g, b, " %c%04d", sign, az);
-        else if (iso && !az) ag_putc(g, b, 'Z');
-        else if (iso) ag_fmt(g, b, "%c%02d:%02d", sign, az / 100, az % 100);
-    } else if (!strcmp(mode, "rfc") || !strcmp(mode, "rfc2822")) {
+        if (m == 's') return 1;
+        ag_fmt(g, b, "%c%02l:%02l:%02l", m == 'i' ? ' ' : 'T', c[3], c[4], c[5]);
+        if (m == 'i') ag_fmt(g, b, " %c%04d", sign, az);
+        else if (!az) ag_putc(g, b, 'Z');
+        else ag_fmt(g, b, "%c%02d:%02d", sign, az / 100, az % 100);
+    } else if (m == 'm') {
         ag_fmt(g, b, "%S, %l %S %l %02l:%02l:%02l %c%04d", DAYS + 3 * c[6], (size_t)3, c[2], MONTHS + 3 * (c[1] - 1), (size_t)3, c[0], c[3], c[4], c[5],
                sign, az);
-    } else if (!strcmp(mode, "default") || !strcmp(mode, "local")) {
+    } else if (m) {
         ag_fmt(g, b, "%S %S %l %02l:%02l:%02l %l", DAYS + 3 * c[6], (size_t)3, MONTHS + 3 * (c[1] - 1), (size_t)3, c[2], c[3], c[4], c[5], c[0]);
-        if (*mode == 'd') ag_fmt(g, b, " %c%04d", sign, az);
+        if (m == 'd') ag_fmt(g, b, " %c%04d", sign, az);
     } else return 0;
     return 1;
 }

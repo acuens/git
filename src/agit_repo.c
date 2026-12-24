@@ -24,14 +24,14 @@ static char *git_dir_at(agit *g, const char *path) {
     if (ag_stat_follow(g, path, &st) == AG_DIR) return is_git_dir(g, path) ? ag_strdup(g, path) : 0;
     if (st.kind != AG_FILE || !(s = ag_slurp(g, path, 65536, 0)) || !ag_starts(s, "gitdir: ")) return 0;
     s[strcspn(s, "\r\n")] = 0;
-    s = ag_abs(g, ag_join(g, ag_strndup(g, path, (size_t)(strrchr(path, '/') - path)), s + 8));
+    s = ag_abs(g, ag_join(g, ag_dir_of(g, path), s + 8));
     if (!is_git_dir(g, s)) ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' leads to '%s', and there is no repository", path, s);
     return s;
 }
 
 static int check_extension(agit *g, void *ctx, const char *key, const char *value) {
     const char *name = key + 11;
-    const int version = *(const int *)ctx;
+    const int64_t version = *(const int64_t *)ctx;
     if (!value) value = "true";
     if (!strcmp(name, "noop") || !strcmp(name, "worktreeconfig") || !strcmp(name, "preciousobjects") || !strcmp(name, "relativeworktrees")) return 0;
     if ((!strcmp(name, "objectformat") && !ag_icmp(value, "sha1")) || (!strcmp(name, "refstorage") && !ag_icmp(value, "files"))) return 0;
@@ -44,18 +44,24 @@ static char *kept(agit *g, char *s) {
     return s;
 }
 
-void ag_repo_open(agit *g, const char *dir, const char *work) {
+typedef struct opening {
+    agit next;
+    const char *dir, *work;
+} opening;
+
+static void assemble(agit *old, void *arg) {
+    opening *o = (opening *)arg;
+    agit *g = &o->next;
+    const char *dir = o->dir, *work = o->work, *v;
     char *common = ag_slurp(g, ag_str(g, "%s/commondir", dir), 65536, 0);
-    const char *v;
-    int version;
+    int64_t version;
+    (void)old;
     if (common) common[strcspn(common, "\r\n")] = 0;
-    ag_repo_close(g);
     g->dir = kept(g, ag_strdup(g, dir));
     g->common = kept(g, common ? ag_abs(g, ag_join(g, dir, common)) : ag_strdup(g, dir));
-    g->icase = 0;
     ag_cfg_load(g);
-    version = (int)ag_get_int(g, "core.repositoryformatversion", 0);
-    if (version < 0 || version > 1) ag_fail(g, AGIT_ERR_UNSUPPORTED, "the repository has the format version %d", version);
+    version = ag_get_int(g, "core.repositoryformatversion", 0);
+    if (version < 0 || version > 1) ag_fail(g, AGIT_ERR_UNSUPPORTED, "the repository has the format version %l", version);
     ag_get_each(g, "extensions.", AG_LOCAL, check_extension, &version);
     v = ag_get(g, "core.worktree");
     if (!work && v) work = ag_abs(g, ag_join(g, dir, v));
@@ -72,7 +78,23 @@ void ag_repo_open(agit *g, const char *dir, const char *work) {
     ag_odb_open(g);
 }
 
+/* all of it or nothing: after a failure g is what it was before */
+void ag_repo_open(agit *g, const char *dir, const char *work) {
+    opening o;
+    int code;
+    memset(&o, 0, sizeof o);
+    o.next.rt = g->rt, o.next.own_rt = g->own_rt, o.dir = dir, o.work = work;
+    code = ag_try(g, assemble, &o, 0);
+    if (code) {
+        ag_repo_close(&o.next);
+        ag_rethrow(g, code);
+    }
+    ag_repo_close(g);
+    *g = o.next;
+}
+
 void ag_repo_close(agit *g) {
+    agit empty = {0};
     size_t i;
     ag_refs_free(g);
     ag_odb_free(g);
@@ -84,7 +106,19 @@ void ag_repo_close(agit *g) {
         ag_free(g->commits->a), ag_free(g->commits);
     }
     ag_free(g->dir), ag_free(g->common), ag_free(g->work), ag_free(g->prefix);
-    g->dir = g->common = g->work = g->prefix = 0, g->shallow = 0, g->commits = 0;
+    empty.rt = g->rt, empty.own_rt = g->own_rt;
+    *g = empty; /* bad_refs, precious and the like too: nothing of it is true of the next one */
+}
+
+static void drop_other(ag_rt *rt, void *p) {
+    (void)rt;
+    ag_repo_close((agit *)p);
+}
+
+agit *ag_repo_other(agit *g) {
+    agit *o = (agit *)ag_zalloc_drop(g, sizeof *o, drop_other);
+    o->rt = g->rt;
+    return o;
 }
 
 int ag_repo_try(agit *g, const char *path) {
@@ -270,11 +304,8 @@ static void do_write(agit *g, void *arg) {
     request *r = (request *)arg;
     ag_obj o;
     o.type = r->type, o.p = (uint8_t *)ag_strndup(g, (const char *)r->p, r->n), o.n = r->n;
-    if (o.type == AGIT_TREE) { /* no damaged object is made */
-        ag_tree t;
-        ag_tree_init(&t, &o);
-        while (ag_tree_next(g, &t)) {}
-    } else if (o.type == AGIT_COMMIT) {
+    if (o.type == AGIT_TREE) ag_tree_check(g, &o); /* no damaged object is made */
+    else if (o.type == AGIT_COMMIT) {
         ag_commit c;
         ag_commit_parse(g, &o, &c);
     } else if (o.type == AGIT_TAG) {
@@ -352,7 +383,11 @@ int agit_ref_update(agit *g, const char *name, const agit_oid *id, const agit_oi
 
 static void do_ref_delete(agit *g, void *arg) {
     const request *r = (const request *)arg;
-    if (!ag_ref_del(g, r->name, r->old)) ag_fail(g, AGIT_ERR_NOTFOUND, "there is no ref '%s'", r->name);
+    agit_oid id;
+    char *last;
+    ag_ref(g, r->name, &id, &last); /* HEAD stands for its branch: without the file HEAD there is no repository */
+    if (!strcmp(last, "HEAD")) ag_fail(g, AGIT_ERR_ARG, "HEAD is on no branch, and cannot be deleted");
+    if (!ag_ref_del(g, last, r->old)) ag_fail(g, AGIT_ERR_NOTFOUND, "there is no ref '%s'", last);
 }
 int agit_ref_delete(agit *g, const char *name, const agit_oid *old) {
     request r;

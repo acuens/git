@@ -379,7 +379,11 @@ static void add_file(agit *g, adding *a, const char *path) {
     a->fresh[a->n++] = e;
 }
 
-static int cmp_ent(const void *a, const void *b) { return strcmp(((const ag_ent *)a)->path, ((const ag_ent *)b)->path); }
+static int cmp_ent(const void *a, const void *b) {
+    const ag_ent *x = (const ag_ent *)a, *y = (const ag_ent *)b;
+    const int c = strcmp(x->path, y->path);
+    return c ? c : (int)AG_STAGE(x) - (int)AG_STAGE(y); /* the three of a conflict stay in order */
+}
 
 static void put_fresh(agit *g, adding *a) {
     size_t i, before;
@@ -578,6 +582,7 @@ static void move(agit *g, ag_index *ix, char *from, char *to, int force, int dry
     ag_ent *moved;
     const int kind = ag_wstat(g, ix, from, &a);
     if (!*from) ag_fail(g, AGIT_ERR_ARG, "the root cannot be moved");
+    if (a.beyond_link || (ag_wstat(g, ix, to, &b), b.beyond_link)) ag_fail(g, AGIT_ERR_SECURITY, "'%s' is beyond a symbolic link", a.beyond_link ? from : to);
     if (kind == AG_NONE) ag_fail(g, AGIT_ERR_NOTFOUND, "there is no '%s'", from);
     if (!strcmp(from, to) || (ag_starts(to, from) && to[n] == '/')) ag_fail(g, AGIT_ERR_ARG, "'%s' cannot be moved into itself", from);
     if (!ag_path_ok(g, to, 1)) ag_fail(g, AGIT_ERR_SECURITY, "'%s' is a forbidden name", to);
@@ -588,13 +593,13 @@ static void move(agit *g, ag_index *ix, char *from, char *to, int force, int dry
         found++;
     }
     if (!found) ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is not tracked", from);
-    if (ag_wstat(g, ix, to, &b) != AG_NONE && !(g->icase && !ag_icmp(from, to))) {
+    if (b.kind != AG_NONE && !(g->icase && !ag_icmp(from, to))) {
         if (!force || b.kind == AG_DIR || kind == AG_DIR) ag_fail(g, AGIT_ERR_EXISTS, "'%s' exists already", to);
     }
     if (verbose && !g->rt->json) ag_out(g, "Renaming %s to %s\n", from, to);
     note_path(g, done, from), note_path(g, done, to);
     if (dry) return;
-    if (strrchr(to, '/') && !ag_isdir(g, ag_wpath(g, ag_strndup(g, to, (size_t)(strrchr(to, '/') - to))))) ag_fail(g, AGIT_ERR_NOTFOUND, "the directory of '%s' does not exist", to);
+    if (strrchr(to, '/') && !ag_isdir(g, ag_wpath(g, ag_dir_of(g, to)))) ag_fail(g, AGIT_ERR_NOTFOUND, "the directory of '%s' does not exist", to);
     ag_rename(g, ag_wpath(g, from), ag_wpath(g, to));
     ix->real = 0;
     moved = AG_ARR(g, ag_ent, found);
@@ -616,6 +621,7 @@ void ag_cmd_mv(agit *g, ag_args *a) {
     int opt;
     int force = 0, dry = 0, verbose = 0, into;
     char *to;
+    const char *last;
     size_t i;
     ag_index *ix;
     ag_paths done;
@@ -630,13 +636,15 @@ void ag_cmd_mv(agit *g, ag_args *a) {
     ag_need_work(g);
     if (a->n_rest < 2) ag_fail(g, AGIT_ERR_ARG, "mv needs a source and a destination");
     ix = ag_index_read(g, !dry);
-    to = repo_path(g, a->rest[a->n_rest - 1]);
+    last = a->rest[a->n_rest - 1];
+    to = repo_path(g, last);
     into = !*to || ag_wstat(g, ix, to, &st) == AG_DIR;
     if (into && a->n_rest == 2 && g->icase && !ag_icmp(to, repo_path(g, a->rest[0]))) into = 0; /* only its case changes */
-    if (!into && a->n_rest > 2) ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is no directory", a->rest[a->n_rest - 1]);
+    if (!into && (a->n_rest > 2 || ((ag_ends(last, "/") || (AG_WIN && ag_ends(last, "\\"))) && ag_wstat(g, ix, repo_path(g, a->rest[0]), &st) != AG_DIR)))
+        ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is no directory", last); /* a directory may get the name "new/" */
     for (i = 0; i + 1 < a->n_rest; i++) {
         char *from = repo_path(g, a->rest[i]);
-        const char *last = strrchr(from, '/');
+        last = strrchr(from, '/');
         move(g, ix, from, into ? ag_str(g, *to ? "%s/%s" : "%s%s", to, last ? last + 1 : from) : to, force, dry, verbose, &done);
     }
     if (!dry) ag_index_write(g, ix);
@@ -668,17 +676,17 @@ static void warn_hooks(agit *g) {
         if (ag_stat_follow(g, ag_str(g, "%s/%s", path, name), &st) == AG_FILE && (AG_WIN || st.exec)) ag_note(g, "warning: the hook '%s' is not run by this program", name);
 }
 
-static char *redate(agit *g, const char *ident, const char *date) { /* another time for "Name <mail> time zone" */
-    ag_time t;
-    const char *e = strrchr(ident, '>');
-    int z;
-    if (!ag_date_parse(g, date, &t)) ag_fail(g, AGIT_ERR_ARG, "'%s' is no date", date);
-    z = t.tz < 0 ? -t.tz : t.tz;
-    return ag_str(g, "%S %l %c%04d", ident, (size_t)(e - ident) + 1, t.t, t.tz < 0 ? '-' : '+', z);
+static char *redate(agit *g, const char *ident, ag_time t) { /* another time for "Name <mail> time zone" */
+    ag_person p;
+    ag_person_parse(ident, strlen(ident), &p);
+    return ag_str(g, "%S %l %c%04d", p.name, p.who_n, t.t, t.tz < 0 ? '-' : '+', t.tz < 0 ? -t.tz : t.tz);
 }
 
 static void sign_off(agit *g, ag_buf *msg) {
-    const char *who = ag_ident(g, 0, 0, 1), *line = ag_str(g, "Signed-off-by: %S\n", who, (size_t)(strrchr(who, '>') - who) + 1), *last;
+    const char *who = ag_ident(g, 0, 0, 1), *line, *last;
+    ag_person p;
+    ag_person_parse(who, strlen(who), &p);
+    line = ag_str(g, "Signed-off-by: %S\n", p.name, p.who_n);
     if (msg->n >= strlen(line) && ag_ends(ag_cstr(g, msg), line)) return;
     last = strstr(ag_cstr(g, msg), "\nSigned-off-by: ");
     if (!last) ag_putc(g, msg, '\n');
@@ -699,6 +707,7 @@ void ag_cmd_commit(agit *g, ag_args *a) {
     char *author = 0, *committer, *text;
     ag_obj obj;
     ag_commit old;
+    ag_time at = {0, 0};
     memset(&x, 0, sizeof x), memset(&old, 0, sizeof old);
     while ((opt = ag_next(g, a, "m=m,message F=F,file a=a,all A=amend e=allow-empty l=allow-empty-message u=author d=date "
                                  "r=reset-author s=s,signoff n=n,no-verify G=no-gpg-sign S=S,gpg-sign !=q,quiet .=no-edit")) != 0)
@@ -720,6 +729,7 @@ void ag_cmd_commit(agit *g, ag_args *a) {
     ag_need_work(g);
     if (sign) ag_fail(g, AGIT_ERR_UNSUPPORTED, "signed commits are not supported; --no-gpg-sign makes one without a signature");
     if (all && a->n_rest) ag_fail(g, AGIT_ERR_ARG, "-a and paths exclude each other");
+    if (who && reset_author) ag_fail(g, AGIT_ERR_ARG, "--author and --reset-author exclude each other");
     if (state(g, "CHERRY_PICK_HEAD") || state(g, "REVERT_HEAD") || state(g, "rebase-merge") || state(g, "rebase-apply"))
         ag_fail(g, AGIT_ERR_UNSUPPORTED, "a cherry-pick, revert or rebase of git is under way: finish it with git");
     ix = ag_index_read(g, 1);
@@ -760,10 +770,10 @@ void ag_cmd_commit(agit *g, ag_args *a) {
         if (n) ag_peel(g, &old.parents[0], AGIT_TREE, &base);
         if (n == 1 && !empty && ag_oid_eq(&base, &tree)) ag_fail(g, AGIT_ERR, "the commit would be empty now; --allow-empty makes it, 'reset HEAD^' removes it");
         if (!has_msg) ag_put(g, &msg, old.msg, old.msg_n), has_msg = 1;
-        if (!who && !reset_author) {
-            if (!old.author.name) ag_fail(g, AGIT_ERR_CORRUPT, "the commit %H has no author", &head);
-            text = strstr((char *)obj.p, "\nauthor ");
-            author = ag_strndup(g, text + 8, strcspn(text + 8, "\n"));
+        if (!reset_author) { /* the author stays, or with --author at least the date */
+            if (old.author.whole < (date ? 1 : 2)) ag_fail(g, AGIT_ERR_CORRUPT, "the commit %H has a damaged author: see --reset-author", &head);
+            if (!who) author = ag_strndup(g, old.author.name, strcspn(old.author.name, "\n"));
+            at = old.author.when;
         }
     } else {
         if (has_head) {
@@ -792,7 +802,8 @@ void ag_cmd_commit(agit *g, ag_args *a) {
     msg.n = 0, ag_puts(g, &msg, text);
     if (signoff) sign_off(g, &msg);
     if (!author) author = ag_ident(g, 1, who, 1);
-    if (date) author = redate(g, author, date);
+    if (date && !ag_date_parse(g, date, &at)) ag_fail(g, AGIT_ERR_ARG, "'%s' is no date", date);
+    if (date || (amend && who)) author = redate(g, author, at);
     committer = ag_ident(g, 0, 0, 1);
     if (verify) warn_hooks(g);
     ag_fmt(g, &out, "tree %H\n", &tree);
@@ -816,13 +827,12 @@ void ag_cmd_commit(agit *g, ag_args *a) {
         for (i = 0; i < n; i++) ag_out(g, i ? ",\"%H\"" : "\"%H\"", &parents[i]);
         ag_out(g, "],\"subject\":%j,\"files\":%L,\"insertions\":%L,\"deletions\":%L", ag_cstr(g, &subject), (uint64_t)c.n, (uint64_t)added, (uint64_t)deleted), ag_json_end(g, "");
     } else if (!g->rt->quiet) {
-        const size_t an = (size_t)(strrchr(author, '>') - author) + 1, cn = (size_t)(strrchr(committer, '>') - committer) + 1;
-        ag_out(g, "[%s%s %a] %s\n", branch ? branch : "detached HEAD", !n ? " (root-commit)" : "", &id, ag_cstr(g, &subject));
-        if (an != cn || memcmp(author, committer, an)) ag_out(g, " Author: %S\n", author, an);
+        ag_person p, q;
+        ag_person_parse(author, strlen(author), &p), ag_person_parse(committer, strlen(committer), &q);
+        ag_out(g, "[%s%s %a] %s\n", branch ? branch : "detached HEAD", !has_head ? " (root-commit)" : "", &id, ag_cstr(g, &subject));
+        if (p.who_n != q.who_n || memcmp(author, committer, p.who_n)) ag_out(g, " Author: %S\n", author, p.who_n);
         if (amend || date) {
-            ag_person p;
             ag_buf when = {0};
-            ag_person_parse(author, strlen(author), &p);
             ag_date_put(g, &when, p.when, "default");
             ag_out(g, " Date: %s\n", ag_cstr(g, &when));
         }

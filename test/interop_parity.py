@@ -16,6 +16,7 @@
     http     the same through git http-backend and this script's web server: protocol 2 and 1, passwords,
              redirects, broken answers
     config   files written by one and read by the other
+    audit    what two audits of 1.0.0 have found, with their numbers, where git has something to say about it
 
 git fsck --full --strict has to be silent about everything that acuens-git has written. Python standard
 library only; the only network is 127.0.0.1.
@@ -818,9 +819,110 @@ def part_config():
         t("config", "--get", key)
     t("config", "a.x", "2"), same("an edit keeps the rest", read(t.a, ".git/config"), read(t.b, ".git/config")), t("config", "--unset", "b.low.k"), same("an unset keeps the rest", read(t.a, ".git/config"), read(t.b, ".git/config"))
     t("config", "--list")
+    # B-P2-03: many values side by side, and values with \v and \f at the end (written in quotes here, which git does not)
+    for lines in ("\tv = 1\n\tv = 2\n\tv = 3\n", "\tv = 1\n\tw = 0\n\tv = 2\n\tv = 3\n", "\tv = 1\n\n\tv = 2\n", "\tv = 1\n\t# why\n\tv = 2\n"):
+        t.do(lambda r: write(r, ".git/config", "[k]\n\tz = 1\n[m]\n" + lines + "[n]\n\tz = 1\n"))
+        t("config", "--unset-all", "m.v"), same("--unset-all of %r" % lines, read(t.a, ".git/config"), read(t.b, ".git/config"))
+    t.do(lambda r: write(r, ".git/config", "[m]\n\ta = x\v\n\tb = x \f ; c\n\tc = \vx\n\td = \v\n"))
+    t("config", "--get", "m.a"), t("config", "--get", "m.b"), t("config", "--get", "m.c"), t("config", "--get", "m.d")
+    for value in ("x\v", "x\f", "\v", "x \v\f"):
+        ok(ag(t.a, "config", "m.e", value), "config"), same("a value that ends in %r" % value[-1], gt(t.a, "config", "--get", "m.e").out, value.encode() + b"\n")
+    # sections without a name, or with a dot in front, are strange but good
+    t.do(lambda r: write(r, ".git/config", "[.a]\n\tb = 1\n[ \"x\"]\n\tb = 2\n[.]\n\tc = 3\n[n]\n\tz = 1\n"))
+    for args in (["--local", "--list"], ["--get", ".a.b"], ["--get", ".x.b"], ["--get", "..c"], ["--get", ".c"], ["--get", "."], ["--get", ".a."], [".a.b", "5"], [".new.key", "6"], ["..d", "7"], [".e", "8"], ["--unset", ".x.b"], ["--local", "--list"]):
+        t("config", *args)
+    same("sections with a dot in front", read(t.a, ".git/config"), read(t.b, ".git/config"))
 
 
-PARTS = ["twin", "walk", "diffs", "paths", "ignore", "packs", "revs", "archive", "local", "http", "config"]
+def link(target, path):
+    """a link to a directory; on Windows a junction, which every user may make"""
+    if WIN:
+        import _winapi
+        _winapi.CreateJunction(target, path)
+    else:
+        os.symlink(target, path)
+
+
+def part_audit():
+    t = Twin("audit")
+    t.put("a", "a\n"), t.put("b", "b\n"), t.put("d/x", "x\n"), t("add", "."), t("commit", "-qm", "first")
+
+    def made(kind, data):  # an object that nobody checks, in both
+        ids = [gt(r, "hash-object", "-t", kind, "-w", "--stdin", "--literally", data=data).out.decode().strip() for r in (t.a, t.b)]
+        check(ids[0] == ids[1] and len(ids[0]) == 40, "hash-object --literally: %r" % ids)
+        return ids[0]
+    top, blob = gt(t.b, "rev-parse", "HEAD^{tree}").out.decode().strip(), gt(t.b, "rev-parse", "HEAD:a").out.decode().strip()
+    first = gt(t.b, "rev-parse", "HEAD").out.decode().strip()
+    # B-P0-01, A-P0-4: persons that are damaged; A-P1-3: and a commit of theirs that is amended
+    for who in ("A <a@b> 86400 +0100", "Alice Without 86400 +0000", "A <a@b>", "A <a@b> ", "A <a@b> x", "A <a@b> 86400", "A <a@b 86400 +0000", "A a@b> 86400 +0000", "<a@b> 86400 +0000", "A <> 86400 +0000", "A", "A <a>b> 86400 +0000", "A <<b>> 86400 +0000", "A <a@b>86400 -0330", "a> <b 86400 +0000", "A <a@b> 86400 0100", "A <a@b> 86400 +0", ""):
+        for author, committer, words in ((who, "C <c@d> 86400 +0000", ("--author=A", "--author=0000", "--author=a@b", "--author=WITHOUT")), ("C <c@d> 86400 +0000", who, ("--committer=a@b", "--committer=b> 8"))):
+            c = made("commit", ("tree %s\nauthor %s\ncommitter %s\n\nof nobody\n" % (top, author, committer)).encode())
+            for args in (["log", "--format=%an|%ae|%al|%ad|%aI|%at|%cn|%ce|%cd|%ct|%s"], ["log"], ["show", "-s", "--format=fuller"], ["show", "-s", "--format=full"], ["show", "-s", "--format=short"]) + tuple(["log", "--oneline", "-i", w] for w in words):
+                t(*(args + [c]))
+        tag = made("tag", ("object %s\ntype commit\ntag x\ntagger %s\n\nof nobody\n" % (first, who)).encode())
+        t("show", "-s", tag)
+        if who and not re.search(r"<.*> *86400 [+-]", who):
+            c = made("commit", ("tree %s\nauthor %s\ncommitter C <c@d> 1 +0000\n\nof nobody\n" % (top, who)).encode())
+            t.do(lambda r: gt(r, "update-ref", "HEAD", c))
+            if "<a@b> " not in who + " ":  # git takes the time of now for a date that is missing; here it has to be said
+                t("commit", "--amend", "--allow-empty", "-m", "again")
+            t("commit", "--amend", "--allow-empty", "-m", "again", "--date=1700000000 +0100"), t("commit", "--amend", "--allow-empty", "-m", "again", "--author=N <n@o>", "--date=1700000000 +0100"), t.state()
+        elif re.search(r"<a@b>.*\d{4}$", who):
+            t.do(lambda r: gt(r, "update-ref", "HEAD", c)), t("commit", "--amend", "--allow-empty", "-m", "again", "--author=N <n@o>"), t.state()
+    t.do(lambda r: gt(r, "update-ref", "HEAD", first)), t("commit", "--amend", "--allow-empty", "-m", "first", "--author=N <n@o>"), t("log", "--format=fuller"), t("commit", "--amend", "-m", "x", "--author=N <n@o>", "--reset-author"), t.state()
+    t.do(lambda r: gt(r, "update-ref", "HEAD", first))
+    # B-P0-03: tags of tags
+    at, kind = first, "commit"
+    for i in range(4):
+        at, kind = made("tag", ("object %s\ntype %s\ntag x%d\ntagger C <c@d> 86400 +0000\n\ntag %d\n" % (at, kind, i, i)).encode()), "tag"
+        t("rev-parse", at + "^{}"), t("rev-parse", at + "^{commit}"), t("rev-parse", at + "^{tree}"), t("show", "-s", at), t("log", "--oneline", at)
+        t.do(lambda r: gt(r, "update-ref", "refs/tags/x%d" % i, at))
+    t("log", "--oneline", "--decorate", "--all"), ok(ag(t.a, "gc"), "gc"), gt(t.b, "gc", "-q"), t("show", "-s", at)
+    same("packed-refs with tags of tags", *(b"\n".join(x for x in read(r, ".git/packed-refs").split(b"\n") if not x.startswith(b"#")) for r in (t.a, t.b)))
+    # A-P1-4: trees with a name twice, and trees that only look like it
+    for names in ("a a- a/", "a a- a. a/", "a a! a!!- a!/", "a a- a--", "a- a/ a0", "a a- a-b/ ab/", "a/ aa ab/"):
+        r = os.path.join(WORK, "audit", "tree")
+        rmtree(r), new_repo(r, gt)
+        sub = gt(r, "mktree", data=b"").out.decode().strip()
+        gt(r, "hash-object", "-w", "--stdin", data=b"a\n")
+        data = b"".join((b"40000 " if n.endswith("/") else b"100644 ") + n.rstrip("/").encode() + b"\0" + bytes.fromhex(sub if n.endswith("/") else blob) for n in names.split())
+        gt(r, "hash-object", "-t", "tree", "-w", "--stdin", "--literally", data=data)
+        x, y = ag(r, "fsck", "--strict"), gt(r, "fsck", "--strict")
+        check((x.rc == 0) == (y.rc == 0), "fsck of the tree %s: %r %r" % (names, x, y))
+    # A-P0-2: beyond a link, where git writes, or some versions of it
+    outside = os.path.join(WORK, "audit", "outside")
+    write(outside, "there", "theirs\n"), t.do(lambda r: link(outside, os.path.join(r, "way")))
+    for args in (["a", "way/there"], ["-f", "a", "way/there"], ["a", "way/new"], ["d", "way/d"], ["way/there", "c"]):
+        bad(ag(t.a, "mv", *args), "mv %s" % " ".join(args))
+    t("mv", "a", "way")
+    for args in (["a", "new/"], ["-f", "a", "new/"], ["-n", "a", "new/"], ["a", "b/"], ["-f", "a", "b/"], ["a", "b", "new/"], ["d", "new/"], ["a", "new/"]):  # only a directory can become "new/"
+        t("mv", *args)
+    t.state(), t("reset", "-q", "--hard")
+    if WIN:
+        t.do(lambda r: os.rmdir(os.path.join(r, "way")))
+    else:  # it takes the place of the link
+        t("mv", "-f", "a", "way"), t.state(), t("reset", "-q", "--hard")
+    check(sorted(os.listdir(outside)) == ["there"] and read(outside, "there") == b"theirs\n", "mv has changed what is outside"), t.state()
+    # A-P2-1: many files at once into an index with conflicts
+    stages = b"".join(b"100644 %s %d\tn%02d\n" % (blob.encode(), s, i) for i in range(20) for s in (1, 2, 3))
+    t.do(lambda r: gt(r, "update-index", "--index-info", data=stages))
+    for i in range(40):
+        t.put("%s/%d" % ("az"[i % 2] + "z", i), "%d\n" % i)
+    t("add", "az", "zz"), t("ls-files", "-u"), t.state(), t("reset", "-q", "--hard")
+    # A-P0-1: a pack that is older than the one with everything in it, and holds something that is in no other
+    r = os.path.join(WORK, "audit", "gc")
+    history(r, random.Random(SEED + 9), 8), ok(gt(r, "gc", "-q"), "gc")
+    alone = gt(r, "hash-object", "-w", "--stdin", data=b"in the older pack only\n").out.strip()
+    name = gt(r, "pack-objects", "-q", ".git/objects/pack/pack", data=alone + b"\n").out.decode().strip()
+    path = os.path.join(r, ".git", "objects", alone.decode()[:2], alone.decode()[2:])
+    os.chmod(path, stat.S_IWRITE | stat.S_IREAD), os.remove(path)
+    for end in (".pack", ".idx"):
+        path = os.path.join(r, ".git", "objects", "pack", "pack-" + name + end)
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD), os.utime(path, (time.time() - 500,) * 2)
+    ok(ag(r, "gc", "--no-prune"), "gc --no-prune"), same("an object that only the older pack had", gt(r, "cat-file", "-p", alone.decode()).out, b"in the older pack only\n"), fsck(r, "gc --no-prune")
+
+
+PARTS = ["twin", "walk", "diffs", "paths", "ignore", "packs", "revs", "archive", "local", "http", "config", "audit"]
 
 
 def main():

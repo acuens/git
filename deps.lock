@@ -41,9 +41,9 @@ dep net
 repo acuens/net
 version 1.0.0
 tag v1.0.0
-commit 0f456d03d73ba45c35599a2ef252ecb901f6d9e6
+commit 6df2c134f443291b0321beafab18f96009b432e2
 url https://github.com/acuens/net/releases/download/v1.0.0/acuens-net-v1.0.0-source.tar.gz
-tarball_sha256 pending
+tarball_sha256 e00170bf045d9b86302a08002ec494079d0d21c671daf1ce68f15acc4a186803
 file 1dff025010e647a6f34b5a6baee1d0af07682a7e066bb72a250f1cec361bd91c LICENSE
 file c74bfe84b038a0a82a64e8008fda6544d4503b77f7a9d9a610e2be5ec2fad5fa include/acuens_net.h
 file 92586500a628a5ee7ad1620f18657ae193e017b6f0b32cb7bafb9e99e46caec3 src/anet_internal.h

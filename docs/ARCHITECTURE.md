@@ -62,15 +62,17 @@ chain in a loop, not by recursion, with a small cache of bases.
 A pack that comes in is written to a temporary file while it is read; then the deltas are resolved, bases that a thin
 pack leaves out are added at its end, header and checksum are made anew, and `.idx` is written. Only a pack whose
 every object has a name gets its real name. For sending and `gc`, objects are sorted by type, name and size; each is
-compared with ten neighbors, and deltas are offsets. Deltas of an existing pack are taken over as they are.
+compared with ten neighbors, and deltas are offsets. `gc` reads the index of every pack before it takes one away; when
+one cannot be read, nothing is removed. Deltas of an existing pack are taken over as they are.
 
 ## Names
 
 `ag_name_ok` decides which names may come from a tree or an index into the working tree, on every system: no `.` or
 `..`, no slash, no backslash unless `core.protectNTFS` is false on Linux, no `.git` in any case, with trailing dots or
 spaces, as `GIT~1`, as a stream (`.git::$INDEX_ALLOCATION`) or with characters that HFS+ ignores; on Windows also no
-device names, colons, control characters or trailing dots. Before a file is written, each directory above it must be a
-real one: a link is never followed (`reachable`).
+device names, colons, control characters or trailing dots. `agit_check_path` and the prefix of `archive`, which know
+no system, keep to all of these rules. Before a file is written, each directory above it must be a real one: a link is
+never followed (`reachable`).
 
 ## Index and working tree
 
@@ -91,10 +93,12 @@ patches are the same byte for byte in nearly every case.
 
 `agit_pkt.c` takes answers apart and knows no connection, so tests and the fuzzer feed it directly. `agit_http.c` asks
 for protocol version 2 and takes version 1 when that is the answer. Requests go through acuens/net: HTTP/2 or 1.1, TLS
-1.3, proxies. Redirects are followed here, at most five and only for the first request; on the way to another host
-user, password and extra headers are dropped. What a server says is cleaned of control characters before it is shown.
-Repositories on this machine are opened as a second `agit` that shares the runtime of the first, and objects are
-copied by the same reachability walk.
+1.3, proxies. Redirects are followed here, at most five and only for the first request. A place is scheme, host and
+port: on the way to another one user, password, `GIT_PASSWORD` and extra headers are dropped, and which helpers may be
+asked is found out anew (`settle`). What a server says is cleaned of control characters before it is shown.
+Repositories on this machine are opened as a second `agit` that shares the runtime of the first (`ag_repo_other`:
+closed with the memory of the command, however that ends), and objects are copied by the same reachability walk. A
+repository is put together aside and takes its place in the `agit` only when all of it is there (`ag_repo_open`).
 
 Credentials live in memory for one command. A helper comes from the configuration of the system or the user only and
 is started by `/bin/sh`, on Windows by the `sh.exe` of an absolute directory in `PATH`, never one of the current

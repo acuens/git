@@ -265,14 +265,14 @@ static void run(agit *g, void *arg) {
         rt->start = work ? work : dir;
         ag_repo_open(g, dir, work);
     } else {
-        ag_repo_close(g);
+        g = ag_repo_other(g); /* the one of agit_open stays as it is */
         if (needs == 1) ag_find_repo(g, 0);
         else if (needs) {
             const int code = ag_try(g, find_any, 0, 0);
             if (code && code != AGIT_ERR_NOTFOUND) ag_rethrow(g, code);
             ag_api(g);
         }
-        if (!g->dir) ag_repo_close(g), ag_cfg_load(g);
+        if (!g->dir) ag_cfg_load(g);
     }
     call(g, cmd, &a);
 }
@@ -320,7 +320,6 @@ int agit_run(agit *g, int argc, const char *const *argv) {
     rt->cancel = 0;
     if (ag_try(g, finish, 0, 1) && !code) code = AGIT_ERR_IO;
     rt->quiet = rt->json = 0;
-    if (!l.had) ag_repo_close(g);
     return code ? code == AGIT_ERR_ARG ? 2 : 1 : rt->status;
 }
 

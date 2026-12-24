@@ -272,7 +272,7 @@ static void basics(void) {
     static const char *const wrong[] = {"", "HEAD", "refs/../HEAD", "../HEAD", "refs/heads/a..b", "refs/heads/@{", "refs/heads/a@{1}", "refs/heads/.a", "refs/heads/a.", "refs/heads/a.lock", "refs/heads/a.lock/b", "refs/heads/a/.b",
                                         "refs/heads/a b", "refs/heads/a~1", "refs/heads/a^", "refs/heads/a:b", "refs/heads/a?", "refs/heads/a*", "refs/heads/[a", "refs/heads/a\\b", "/refs/heads/a", "refs/heads/a/", "refs//a",
                                         "refs/heads/a\001", "refs/heads/a\177", "@", "refs/heads/a\n", 0};
-    static const char *const paths[] = {"a", "a/b", ".gitignore", ".github/x", "a/.gitmodules", "git", "a.git", "GIT~10", "\346\226\207/\345\255\227", "...", "a b", "com", "console", 0};
+    static const char *const paths[] = {"a", "a/b", ".gitignore", ".github/x", "a/.gitmodules", "git", "a.git", "GIT~10", "\346\226\207/\345\255\227", "a b", "com", "console", 0};
     static const char *const evil[] = {"", "/", "/a", "a/", "a//b", ".", "..", "../a", "a/..", "a/../b", "a/.", "./a", ".git", ".git/config", "a/.git", "a/.GIT/x", ".Git", ".git.", ".git ", ".git. .", ".git/", ".git::$INDEX_ALLOCATION",
                                        ".git:x", "GIT~1", "git~1/x", "a\\b", "..\\a", ".git\\config", "C:a", "C:/a", "a:b", "con", "NUL", "aux.txt", "a/com1", "lpt9.x", ".g\342\200\214it", "a/.g\342\200\214it/b", 0};
     agit_sha1_state s;
@@ -1695,6 +1695,553 @@ static void sweep_api(void) {
     CHECK(!in(dir, 0, "fsck --strict"));
 }
 
+/* ------------------------------------------------------------------ what two audits of 1.0.0 have found: a part for each */
+
+static agit *opened(const char *dir) {
+    agit *g;
+    if (agit_new(&g)) exit(3);
+    CODE(0, agit_open(g, dir));
+    return g;
+}
+static agit_oid object_id(int type, const void *p, size_t n) {
+    agit_oid id;
+    agit_hash_object(type, p, n, &id);
+    return id;
+}
+static const char *newest_pack(const char *dir) { /* without its ending; when there is one */
+    size_t n = 0, i;
+    ag_name *a = ag_list(U, P("%s/.git/objects/pack", dir), &n);
+    for (i = 0; i < n; i++)
+        if (ag_ends(a[i].name, ".idx")) return P("%s/.git/objects/pack/%S", dir, a[i].name, strlen(a[i].name) - 4);
+    return "";
+}
+
+static void gc_without_an_index(agit *g, void *arg) { /* another program has taken a pack away since the packs were counted */
+    const char *path = (const char *)arg;
+    ag_args none;
+    memset(&none, 0, sizeof none);
+    ag_odb_scan(g);
+    ag_unlink(U, P("%s.idx", path));
+    ag_cmd_gc(g, &none);
+}
+static void unread_packs(void) { /* gc took a pack for empty that nobody had read, and removed it */
+    static const char only[] = "an object that nothing leads to, in the older pack\n";
+    const char *dir = P("%s/a-p0-1", W), *name;
+    pack k;
+    agit_oid id, blob, tree;
+    text t = {0};
+    const char *s;
+    int i;
+    fixture(dir);
+    CHECK(!in(dir, 0, "gc"));
+    for (i = 0; i < 2; i++) { /* everything is found in the first pack; then also something that is in none */
+        now_at = i ? "a loose file" : "all in one pack";
+        id = object_id(AGIT_BLOB, only, sizeof only - 1);
+        pack_begin(&k, 1), object(&k, AGIT_BLOB, only, sizeof only - 1), pack_end(&k);
+        agit_sha1(k.t.p, k.t.n - 20, &tree);
+        CODE(0, add_pack(dir, k.t.p, k.t.n));
+        ag_utime(U, P("%s/.git/objects/pack/pack-%H.pack", dir, &tree), ag_now(0) - 100);
+        done(&k.t);
+        if (i) {
+            blob = put_raw(dir, AGIT_BLOB, "loose, and never read\n", 22);
+            t.n = 0, tree_entry(&t, "100644", "f", &blob), tree = object_id(AGIT_TREE, t.p, t.n);
+            s = P("tree %H\nauthor E <e@example.com> 1 +0000\ncommitter E <e@example.com> 1 +0000\n\nin a pack\n", &tree);
+            pack_begin(&k, 2), object(&k, AGIT_TREE, t.p, t.n), object(&k, AGIT_COMMIT, s, strlen(s)), pack_end(&k);
+            CODE(0, add_pack(dir, k.t.p, k.t.n));
+            done(&k.t);
+            tree = object_id(AGIT_COMMIT, s, strlen(s));
+            CHECK(!in(dir, 0, P("branch packed %H", &tree)));
+        }
+        CHECK(!in(dir, 0, "gc --no-prune"));
+        CODE(0, read_one(dir, &id));
+        CHECK(!in(dir, 0, "fsck --strict") && !in(dir, 0, "log --all --stat"));
+    }
+    now_at = "a pack that cannot be read";
+    CHECK(!in(dir, 0, "gc"));
+    name = newest_pack(dir);
+    pack_begin(&k, 1), object(&k, AGIT_BLOB, only, sizeof only - 1), pack_end(&k);
+    make_idx(&t, &k, 0), t.p[t.n - 1] ^= 1;
+    install(dir, &k, &t);
+    CHECK(in(dir, 0, "gc --no-prune") == 1 && has(P("%s/.git/objects/pack/pack-1111111111111111111111111111111111111111.pack", dir)) && has(P("%s.pack", name)));
+    t.p[t.n - 1] ^= 1, install(dir, &k, &t);
+    CODE(AGIT_ERR_CONFLICT, run_in(dir, gc_without_an_index, (void *)(uintptr_t)P("%s/.git/objects/pack/pack-1111111111111111111111111111111111111111", dir)));
+    CHECK(has(P("%s/.git/objects/pack/pack-1111111111111111111111111111111111111111.pack", dir)) && has(P("%s.pack", name)) && has(P("%s.idx", name)) && clean(P("%s/.git", dir)));
+    done(&k.t), done(&t);
+}
+
+static void cache_of_a_bad_pack(void) { /* an empty base stayed in the cache, with the address of a pack that was gone */
+    const char *dir = P("%s/a-p0-3", W);
+    pack k;
+    agit_oid none, id, hello = object_id(AGIT_BLOB, "hello", 5);
+    agit *g;
+    uint8_t *p;
+    size_t i, n;
+    int type, left = 0, bad;
+    CHECK(!in(W, 0, P("init %s", dir)));
+    g = opened(dir);
+    memset(&none, 0xFF, sizeof none);
+    for (bad = 1; bad >= 0; bad--) {
+        pack_begin(&k, 2 + (uint32_t)bad);
+        object(&k, AGIT_BLOB, "", 0);
+        ofs(&k, k.t.n - k.at[0], "\0\5\5hello", 8);
+        if (bad) ref(&k, &none, "\0\1\1X", 4);
+        pack_end(&k);
+        CODE(bad ? AGIT_ERR_CORRUPT : 0, agit_add_pack(g, k.t.p, k.t.n, &id));
+        for (i = 0; bad && i < AG_COUNT(g->odb->cache); i++) left += g->odb->cache[i].p != 0;
+        CHECK(!left && (!bad || !g->odb->cached));
+        done(&k.t);
+    }
+    CODE(0, agit_read(g, &hello, &type, &p, &n));
+    CHECK(type == AGIT_BLOB && n == 5 && !memcmp(p, "hello", 6));
+    agit_release(p), agit_free(g);
+}
+
+static void persons(void) { /* one byte behind the text was read, and NULL had an address added to it */
+    static const struct {
+        const char *text, *name, *mail;
+        size_t who;
+        int whole, day;
+    } a[] = {{"A B <a@b> 86400 +0100", "A B", "a@b", 9, 2, 1}, {"Alice <a@b", "", "", 10, 0, 0}, {"Alice", "", "", 5, 0, 0}, {"Alice 86400 +0000", "", "", 17, 0, 0}, {"<", "", "", 1, 0, 0}, {">", "", "", 1, 0, 0}, {"", "", "", 0, 0, 0},
+             {"<>", "", "", 2, 1, 0}, {"a> <b", "", "", 2, 0, 0}, {"A <a>b> 86400 +0000", "A", "a", 7, 2, 1}, {"A <a@b>", "A", "a@b", 7, 1, 0}, {"A <a@b> ", "A", "a@b", 7, 1, 0}, {"A <<b>> 86400 +0", "A", "<b", 7, 2, 1}, {"A <a@b> 86400", "A", "a@b", 7, 1, 1},
+             {"A <a@b> 86400 +", "A", "a@b", 7, 1, 1}, {"A <a@b> -86400 +0000", "A", "a@b", 7, 1, 0}, {"A <a@b>86400 -0100", "A", "a@b", 7, 2, 1}, {"A <a@b> 99999999999999999999 +0000", "A", "a@b", 7, 1, 0}};
+    ag_person p;
+    size_t i, n;
+    const char *s;
+    for (i = 0; i < AG_COUNT(a); i++) {
+        char *exact = (char *)malloc(strlen(a[i].text) + !*a[i].text); /* nothing behind it: AddressSanitizer looks */
+        if (!exact) exit(3);
+        now_at = a[i].text, n = strlen(a[i].text);
+        memcpy(exact, a[i].text, n);
+        ag_person_parse(exact, n, &p);
+        CHECK(p.name_n == strlen(a[i].name) && !memcmp(p.name, a[i].name, p.name_n) && p.mail_n == strlen(a[i].mail) && !memcmp(p.mail, a[i].mail, p.mail_n));
+        CHECK(p.who_n == a[i].who && p.whole == a[i].whole && p.when.t / 86400 == a[i].day);
+        free(exact);
+    }
+    now_at = "nothing at all";
+    ag_person_parse(0, 0, &p);
+    CHECK(!p.name_n && !p.mail_n && !p.who_n && !p.whole);
+    n = 1, s = ag_subject(0, 0, &n);
+    CHECK(s && !n);
+}
+
+static const char *const no_mail = "tree " T40 "\nauthor Alice Without 1700000000 +0000\ncommitter Bob 1700000000 +0000\n\nby nobody\n";
+
+static void strangers(void) { /* the distance between two texts that have nothing to do with each other */
+    const char *dir = P("%s/b-p0-01", W);
+    agit_oid c;
+    CHECK(!in(W, 0, P("init -b main %s", dir)));
+    put_raw(dir, AGIT_TREE, "", 0), c = put_raw(dir, AGIT_COMMIT, no_mail, strlen(no_mail));
+    CHECK(!in(dir, 0, P("branch -f main %H", &c)) && is(dir, "log --format=%s", "by nobody\n"));
+    CHECK(is(dir, "log --format=%s --author=Alice", "by nobody\n") && is(dir, "log --format=%s --author=Without", "by nobody\n") && is(dir, "log --format=%s --committer=Bob", "by nobody\n"));
+    CHECK(is(dir, "log --format=%s --author=Bob", "") && is(dir, "log --format=%s --committer=Alice", "") && is(dir, "log --format=%s -i --author=ALICE --committer=BOB", "by nobody\n"));
+    CHECK(!in(dir, 0, "--json log --author=Alice") && !in(dir, 0, "log --author=no-such-person-in-here") && !in(dir, 0, "show main"));
+}
+
+static void half_open(void) { /* a command that failed left the caller with a repository that was half there */
+    const char *dir = P("%s/b-p0-02", W), *config = P("%s/.git/config", dir), *other = P("%s/b-p0-02-other", W);
+    const char *v[] = {"status"}, *fetch, *again;
+    char *was;
+    agit *g;
+    agit_oid head, id;
+    int64_t live, n;
+    text t = {0};
+    int i;
+    fixture(dir), fixture(other);
+    CHECK(!in(other, 0, "commit --allow-empty -m more"));
+    was = ag_slurp(U, config, 1 << 20, 0);
+    g = opened(dir);
+    CODE(0, agit_rev_parse(g, "HEAD", &head));
+    now_at = "a configuration that is not understood any more";
+    for (i = 0; i < 3; i++) {
+        static const char *const more[] = {"[core]\n\trepositoryformatversion = 1\n[extensions]\n\tfuture = true\n", "[core\n", "[include]\n\tpath = config\n"};
+        puts_to(config, P("%s%s", was, more[i]));
+        CHECK(cmd(g, 0, "status") == 1 && cmd(g, 0, "log") == 1);
+        CHECK(agit_exists(g, &head) == 1 && !agit_rev_parse(g, "HEAD", &id) && ag_oid_eq(&id, &head) && ag_ends(agit_git_dir(g), "/b-p0-02/.git"));
+        CHECK(agit_open(g, dir) < 0 && agit_exists(g, &head) == 0 && agit_ref_read(g, "HEAD", &id) < 0 && agit_ref_each(g, "", 0, 0) < 0);
+        puts_to(config, was);
+        CODE(0, agit_open(g, dir));
+    }
+    now_at = "other repositories";
+    CHECK(cmd(g, 0, P("-C %s log", other)) == 0 && cmd(g, 0, P("-C %s/nothing status", W)) == 1 && cmd(g, 0, P("init %s/b-p0-02-new", W)) == 0);
+    CHECK(cmd(g, 0, P("clone %s %s/b-p0-02-clone", other, W)) == 0 && cmd(g, 0, P("clone %s/nothing %s/b-p0-02-none", W, W)) == 1);
+    CHECK(ag_ends(agit_git_dir(g), "/b-p0-02/.git") && !agit_rev_parse(g, "HEAD", &id) && ag_oid_eq(&id, &head) && cmd(g, &t, "rev-parse HEAD") == 0 && !strcmp(t.p, P("%H\n", &head)));
+    agit_free(g);
+    now_at = "every allocation";
+    for (n = 0, i = 1; i; n++) {
+        live = ag_test_live();
+        g = opened(dir);
+        ag_test_fail_at(n, -1);
+        i = agit_run(g, 1, v);
+        ag_test_fail_at(-1, -1);
+        CHECK(agit_exists(g, &head) == 1 && !agit_rev_parse(g, "HEAD", &id) && ag_oid_eq(&id, &head));
+        agit_free(g);
+        CHECK(ag_test_live() == live);
+    }
+    CHECK(n > 50);
+    now_at = "what a failure leaves in memory"; /* a submodule and a remote that cannot be opened */
+    CHECK(!in(dir, 0, P("clone %s %s/sub", other, dir)) && !in(dir, 0, "add sub"));
+    puts_to(P("%s/sub/.git/config", dir), "[core\n");
+    puts_to(P("%s/.git/config", other), "[core\n");
+    fetch = P("fetch %s", other), again = P("-C %s status", dir);
+    g = opened(dir);
+    for (i = 0, live = 0; i < 5; i++) {
+        CHECK(cmd(g, 0, "status") == 1 && cmd(g, 0, fetch) == 1 && cmd(g, 0, again) == 1);
+        if (i > 1) CHECK(ag_test_live() == live);
+        live = ag_test_live();
+    }
+    agit_free(g), done(&t);
+}
+
+static void warm_and_cancelled(agit *g, void *arg) {
+    agit_oid id;
+    CHECK(ag_rev(g, "HEAD~1", &id));
+    g->rt->cancel = 1;
+    ag_rev(g, (const char *)arg, &id);
+}
+static void tag_of(text *t, const agit_oid *id, const char *type) { t->n = 0, add_s(t, P("object %H\ntype %s\ntag x\ntagger E <e@example.com> 1 +0000\n\nx\n", id, type)); }
+static void rings_of_tags(void) { /* a pack is believed: it can have a tag that is a tag of itself */
+    const char *dir = P("%s/b-p0-03", W);
+    agit_oid self, id, at;
+    pack k;
+    text t = {0}, idx = {0};
+    agit *g;
+    int i;
+    fixture(dir);
+    now_at = "a tag of itself";
+    memset(&self, 0x11, sizeof self);
+    tag_of(&t, &self, "tag");
+    pack_begin(&k, 1), object(&k, AGIT_TAG, t.p, t.n), pack_end(&k), k.id[0] = self;
+    make_idx(&idx, &k, 0), install(dir, &k, &idx);
+    g = opened(dir);
+    CODE(AGIT_ERR_LIMIT, agit_rev_parse(g, P("%H^{}", &self), &id));
+    CODE(AGIT_ERR_LIMIT, agit_rev_parse(g, P("%H^{commit}", &self), &id));
+    CODE(AGIT_ERR_LIMIT, agit_rev_parse(g, P("%H~1", &self), &id));
+    CHECK(cmd(g, 0, P("show %H", &self)) == 1 && cmd(g, 0, P("log %H", &self)) == 1 && cmd(g, 0, P("--json show %H", &self)) == 1);
+    puts_to(P("%s/.git/refs/tags/ring", dir), P("%H\n", &self));
+    CHECK(cmd(g, 0, "gc") == 1 && cmd(g, 0, "fsck") == 1 && cmd(g, 0, "log --all") == 1);
+    ag_unlink(U, P("%s/.git/refs/tags/ring", dir));
+    agit_free(g);
+    ag_unlink(U, P("%s/.git/objects/pack/pack-1111111111111111111111111111111111111111.idx", dir)), ag_unlink(U, P("%s/.git/objects/pack/pack-1111111111111111111111111111111111111111.pack", dir));
+    now_at = "tags of tags";
+    g = opened(dir);
+    CODE(0, agit_rev_parse(g, "main", &id));
+    at = id;
+    for (i = 1; i <= AGIT_MAX_TAG_DEPTH + 1; i++) {
+        agit_oid got;
+        tag_of(&t, &at, i > 1 ? "tag" : "commit");
+        CODE(0, agit_write(g, AGIT_TAG, t.p, t.n, &at));
+        if (i > 2 && i < AGIT_MAX_TAG_DEPTH - 1) continue;
+        CODE(i > AGIT_MAX_TAG_DEPTH ? AGIT_ERR_LIMIT : 0, agit_rev_parse(g, P("%H^{}", &at), &got));
+        if (i <= AGIT_MAX_TAG_DEPTH) CHECK(ag_oid_eq(&got, &id) && !cmd(g, 0, P("show %H", &at)) && !cmd(g, 0, P("tag -f deep %H", &at)) && !cmd(g, 0, "gc") && is(dir, "rev-parse deep^{commit}", P("%H\n", &id)));
+    }
+    agit_free(g);
+    now_at = "a step that is known already";
+    CODE(AGIT_ERR_CANCELLED, run_in(dir, warm_and_cancelled, (void *)(uintptr_t) "HEAD~1"));
+    done(&k.t), done(&t), done(&idx);
+}
+
+static void strict_paths(void) { /* without a repository the rules of Windows were left out */
+    static const char *const evil[] = {".. /.. /escaped.txt", "sub/evil.", "a ", "a /b", "a.", "...", "a?", "a*b", "a<b", "a>b", "a|b", "a\"b", "a\001b", "a\nb", "git~2", "GIT~9/x", "git~1.", "git~1 .", "git~1::$INDEX_ALLOCATION", ".g\342\200\214it ", ".git\342\200\214.",
+                                       ".g\342\200\214it::$DATA", "g\342\200\214it~1", ".git\342\200\214/config", "\357\273\277.git", 0};
+    static const char *const good[] = {"a", "a b", "a.b", ".a", "git~", "git~x", "git~10", "git~1x", ".git1", ".gitx", ".gi", "x.git", ".g\342\200\214", "a\342\200\214b", 0};
+    const char *dir = P("%s/a-p1-1", W);
+    agit_oid blob, tree, c;
+    text t = {0};
+    size_t i;
+    for (i = 0; evil[i]; i++) now_at = evil[i], CODE(AGIT_ERR_SECURITY, agit_check_path(evil[i]));
+    for (i = 0; good[i]; i++) now_at = good[i], CODE(0, agit_check_path(good[i]));
+    fixture(dir);
+    blob = put_raw(dir, AGIT_BLOB, "evil\n", 5);
+    for (i = 0; evil[i]; i++) { /* the same names from a repository: .git never, the others not where they are another file */
+        const int git = strstr(evil[i], "it") != 0 && !strstr(evil[i], "~2") && !strstr(evil[i], "~9");
+        if (strchr(evil[i], '/')) continue;
+        now_at = evil[i];
+        t.n = 0, tree_entry(&t, "100644", evil[i], &blob);
+        tree = put_raw(dir, AGIT_TREE, t.p, t.n), c = commit_of(dir, &tree);
+        CHECK(in(dir, 0, P("checkout %H", &c)) == (git || (AG_WIN && !strstr(evil[i], "git~"))) && !in(dir, 0, "checkout -f main"));
+    }
+    done(&t);
+}
+
+static void prefixes(void) { /* names in an archive that lead out of where it is unpacked, on Windows */
+    static const char *const evil[] = {"..\\..\\", "C:/outside/", "C:", "/abs/", "/", "..", "../", "a/../b/", "a/..", "a\\b/", "a//b/", ".git/", "a/.GIT/", ".. /x/", "a./", "con/", "a:b/", 0};
+    static const char *const good[] = {"", "p", "p/", "p-1.0/", "a/b/", "a/b", ".x/", 0};
+    const char *dir = P("%s/a-p1-2", W), *out = P("%s/a-p1-2.tar", W);
+    size_t i;
+    fixture(dir);
+    for (i = 0; evil[i]; i++) now_at = evil[i], CHECK(in(dir, 0, P("archive '--prefix=%s' -o %s HEAD", evil[i], out)) == 1 && !has(out));
+    for (i = 0; good[i]; i++) now_at = good[i], CHECK(in(dir, 0, P("archive --prefix=%s -o %s HEAD", good[i], out)) == 0 && has(out)), ag_unlink(U, out);
+}
+
+static void damaged_authors(void) { /* the end of a mail address that has none */
+    const char *dir = P("%s/a-p1-3", W);
+    agit_oid c;
+    text t = {0};
+    agit *g;
+    int i;
+    CHECK(!in(W, 0, P("init -b main %s", dir)));
+    puts_to(P("%s/.git/config", dir), REPO_CONFIG);
+    put_raw(dir, AGIT_TREE, "", 0), c = put_raw(dir, AGIT_COMMIT, no_mail, strlen(no_mail));
+    g = opened(dir);
+    CODE(0, agit_ref_update(g, "HEAD", &c, 0, 0));
+    for (i = 0; i < 2; i++) {
+        CHECK(in(dir, &t, P("commit --amend --allow-empty -m again%s", i ? " '--date=1700000100 +0000'" : "")) == 1 && strstr(t.p, "damaged author") && is(dir, "rev-parse HEAD", P("%H\n", &c)));
+    }
+    CHECK(in(dir, 0, "commit --amend --allow-empty -m again '--author=New <new@example.com>'") == 1 && !in(dir, 0, "commit --amend --allow-empty -m again --reset-author"));
+    CHECK(!in(dir, 0, "commit --amend --allow-empty -m again '--author=New <new@example.com>' '--date=1700000100 +0200'") && is(dir, "log '--format=%an %ae %ad' --date=raw", "New new@example.com 1700000100 +0200\n"));
+    CHECK(!in(dir, 0, "commit --amend --allow-empty -m again '--date=1700000200 -0330'") && is(dir, "log '--format=%an %ae %ad' --date=raw", "New new@example.com 1700000200 -0330\n"));
+    CODE(0, agit_ref_update(g, "HEAD", &c, 0, 0));
+    agit_free(g);
+    CHECK(!in(dir, 0, "commit --amend --allow-empty -s -m again --reset-author") && is(dir, "log --format=%an%n%b", "A U Thor\nSigned-off-by: A U Thor <author@example.com>\n\n"));
+    done(&t);
+}
+
+static void file_and_directory(void) { /* "a", "a-", "a/": in order, and yet the same name twice */
+    static const char *const bad[] = {"a a- a/", "a a- a. a/", "a a! a!! a!!- a!/ b", "x a a- a-- a-/", "a a! a/", 0}, *const good[] = {"a a- a.", "a- a/ a0", "a a- a-b/ ab/", "a a!/ a- a./ a0", "a/ aa ab/", 0};
+    const char *dir = P("%s/a-p1-4", W), *s;
+    agit_oid blob, sub, id;
+    text t = {0}, said = {0};
+    agit *g;
+    int i, k;
+    fixture(dir);
+    g = opened(dir);
+    CODE(0, agit_write(g, AGIT_BLOB, "v\n", 2, &blob));
+    tree_entry(&t, "100644", "x", &blob);
+    CODE(0, agit_write(g, AGIT_TREE, t.p, t.n, &sub));
+    for (k = 0; k < 2; k++)
+        for (i = 0; (s = (k ? good : bad)[i]) != 0; i++) {
+            now_at = s;
+            if (*s == 'x') s += 2; /* what comes before it does not matter */
+            for (t.n = 0; *s; s += *s == ' ') {
+                const size_t n = strcspn(s, " "), dirs = s[n - 1] == '/';
+                tree_entry(&t, dirs ? "40000" : "100644", P("%S", s, n - dirs), dirs ? &sub : &blob);
+                s += n;
+            }
+            CODE(k ? 0 : AGIT_ERR_CORRUPT, agit_write(g, AGIT_TREE, t.p, t.n, &id));
+            if (k) continue;
+            id = put_raw(dir, AGIT_TREE, t.p, t.n);
+            CHECK(in(dir, &said, "fsck --strict") == 1 && strstr(said.p, "is a file and a directory") && in(dir, 0, "fsck") == 1);
+            ag_unlink(U, P("%s/.git/objects/%02x/%s", dir, (unsigned)id.b[0], P("%H", &id) + 2));
+        }
+    CHECK(!in(dir, 0, "fsck --strict"));
+    agit_free(g), done(&t), done(&said);
+}
+
+static void json_strings(void) { /* \ and the character 127 is no JSON; a patch ended at the first NUL */
+    const char *dir = P("%s/b-p1-02", W);
+    text t = {0};
+    fixture(dir);
+    CHECK(!in(dir, 0, "config a.b 'x\177y'") && !in(dir, &t, "--json config --get a.b") && strstr(t.p, "\"x\\u007fy\"") && !strchr(t.p, 127));
+    puts_to(P("%s/.gitattributes", dir), "*.z diff\n");
+    put(P("%s/f.z", dir), "one\0two\n", 8);
+    CHECK(!in(dir, 0, "add -A") && !in(dir, 0, "commit -m z"));
+    put(P("%s/f.z", dir), "one\0three\n", 10);
+    CHECK(!in(dir, &t, "--json diff -p") && strstr(t.p, "-one\\u0000two\\n+one\\u0000three\\n\"") && strlen(t.p) == t.n);
+    CHECK(!in(dir, &t, "--json show -p HEAD") && strstr(t.p, "+one\\u0000two\\n") && strlen(t.p) == t.n);
+    done(&t);
+}
+
+static void no_refs(void) { /* where capitals do not count, CONFIG is .git/config */
+    static const char *const wrong[] = {"CONFIG", "INDEX", "PACKED-REFS", "DESCRIPTION", "HOOKS", "MY-HEAD", "HEADS", "_HEAD/x", "OBJECTS/x", "head", "Orig_HEAD", "logs/HEAD", 0}, *const right[] = {"ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", 0};
+    const char *dir = P("%s/b-p1-03", W), *bad = P("%s/.git/refs/heads/bad", dir);
+    char *config, *index;
+    agit_oid id, got;
+    agit *g;
+    size_t i, n = 0, m = 0;
+    fixture(dir);
+    puts_to(P("%s/.git/description", dir), T40 "\n");
+    config = ag_slurp(U, P("%s/.git/config", dir), 1 << 20, 0), index = ag_slurp(U, P("%s/.git/index", dir), 1 << 20, &n);
+    g = opened(dir);
+    CODE(0, agit_rev_parse(g, "HEAD", &id));
+    for (i = 0; wrong[i]; i++) {
+        now_at = wrong[i];
+        CODE(AGIT_ERR_ARG, agit_ref_update(g, wrong[i], &id, 0, "no"));
+        CODE(AGIT_ERR_ARG, agit_ref_delete(g, wrong[i], 0));
+        CHECK(agit_ref_read(g, wrong[i], &got) < 0 && agit_rev_parse(g, wrong[i], &got) < 0);
+    }
+    CHECK(holds(P("%s/.git/config", dir), config) && holds(P("%s/.git/description", dir), T40 "\n"));
+    CHECK(!memcmp(ag_slurp(U, P("%s/.git/index", dir), 1 << 20, &m), index, n) && m == n);
+    for (i = 0; right[i]; i++) {
+        now_at = right[i];
+        CODE(0, agit_ref_update(g, right[i], &id, 0, 0));
+        CHECK(!agit_ref_read(g, right[i], &got) && ag_oid_eq(&got, &id));
+        CODE(0, agit_ref_delete(g, right[i], &id));
+        CHECK(!has(P("%s/.git/%s", dir, right[i])));
+    }
+    now_at = "HEAD";
+    CODE(0, agit_ref_delete(g, "HEAD", &id)); /* the branch */
+    CHECK(holds(P("%s/.git/HEAD", dir), "ref: refs/heads/main\n") && agit_ref_read(g, "refs/heads/main", &got) == AGIT_ERR_NOTFOUND && agit_ref_delete(g, "HEAD", 0) == AGIT_ERR_NOTFOUND);
+    CODE(0, agit_ref_update(g, "HEAD", &id, 0, 0));
+    CHECK(!in(dir, 0, "checkout --detach"));
+    CODE(AGIT_ERR_ARG, agit_ref_delete(g, "HEAD", 0));
+    CHECK(has(P("%s/.git/HEAD", dir)) && !in(dir, 0, "status") && !in(dir, 0, "switch main"));
+    now_at = "a file that is no ref";
+    puts_to(bad, "something else that somebody has put there\n");
+    CODE(AGIT_ERR_CORRUPT, agit_ref_delete(g, "refs/heads/bad", 0));
+    CHECK(holds(bad, "something else that somebody has put there\n") && in(dir, 0, "branch -D bad") == 1 && has(bad));
+    agit_free(g);
+}
+
+static void versions(void) { /* 1 << 32 was 0, and what a version 0 cannot say was not looked at */
+    static const char *const bad[] = {"4294967296", "4g", "8m", "2", "-1", "-4294967296", 0};
+    const char *dir = P("%s/b-p1-04", W), *config = P("%s/.git/config", dir);
+    agit *g;
+    size_t i;
+    CHECK(!in(W, 0, P("init %s", dir)) && !agit_new(&g));
+    for (i = 0; bad[i]; i++) {
+        now_at = bad[i];
+        puts_to(config, P("[core]\n\trepositoryformatversion = %s\n\tbare = false\n[extensions]\n\tobjectformat = sha256\n", bad[i]));
+        CODE(AGIT_ERR_UNSUPPORTED, agit_open(g, dir));
+        puts_to(config, P("[core]\n\trepositoryformatversion = %s\n", bad[i]));
+        CODE(AGIT_ERR_UNSUPPORTED, agit_open(g, dir));
+        CHECK(!*agit_git_dir(g));
+    }
+    puts_to(config, "[core]\n\trepositoryformatversion = 9223372036854775808\n");
+    CODE(AGIT_ERR_ARG, agit_open(g, dir));
+    puts_to(config, "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n");
+    CODE(AGIT_ERR_UNSUPPORTED, agit_open(g, dir));
+    puts_to(config, "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha1\n");
+    CODE(0, agit_open(g, dir));
+    agit_free(g);
+}
+
+static void stages(void) { /* a sort that does not keep what is equal in order, with the three stages of a conflict */
+    const char *dir = P("%s/a-p2-1", W);
+    text t = {0}, want = {0};
+    int i, s;
+    CHECK(!in(W, 0, P("init %s", dir)));
+    index_begin(&t, 2, 60);
+    for (i = 0; i < 20; i++)
+        for (s = 1; s <= 3; s++) index_entry(&t, P("n%02d", i), 0100644, (uint32_t)s << 12 | 3, 0);
+    add_sum(&t), put(P("%s/.git/index", dir), t.p, t.n);
+    CHECK(!in(dir, &want, "ls-files -u") && want.n > 2000);
+    for (i = 0; i < 40; i++) puts_to(P("%s/%c/%d", dir, i % 2 ? 'a' : 'z', i), "x\n"); /* enough to be sorted all at once */
+    CHECK(!in(dir, 0, "add a z") && is(dir, "ls-files -u", want.p) && !in(dir, &t, "ls-files") && strstr(t.p, "a/1\n") == t.p);
+    done(&t), done(&want);
+}
+
+static void header_of(agit *g, void *arg) {
+    uint64_t size = 0;
+    ag_header(g, (const agit_oid *)arg, &size);
+    ag_fail(g, 1000 + (int)size, "that long");
+}
+static void delta_heads(void) { /* the size of what a delta makes: any size, and only from the first 256 bytes */
+    static const char base[] = "the quick brown fox jumps over the lazy dog\n", delta[] = "\54\55\220\54\1!", huge[] = "\54\201\200\200\200\1\1X";
+    const char *dir = P("%s/a-p2-2", W);
+    static const int empty[] = {0, 1, 60, 30000};
+    pack k;
+    text z = {0}, idx = {0};
+    size_t i, n;
+    int j;
+    CHECK(!in(W, 0, P("init %s", dir)));
+    for (i = 0; i < AG_COUNT(empty) + 1; i++) {
+        const int big = i == AG_COUNT(empty);
+        const char *d = big ? huge : delta;
+        uint32_t a = 1, b = 0;
+        uint8_t back_[12];
+        now_at = big ? "too much" : P("%d blocks with nothing in them", empty[i]);
+        n = big ? 8 : 6, z.n = 0;
+        add(&z, "\170\1", 2);
+        for (j = 0; !big && j < empty[i]; j++) add(&z, "\0\0\0\377\377", 5);
+        add(&z, "\1", 1), add(&z, big ? "\10\0\367\377" : "\6\0\371\377", 4), add(&z, d, n);
+        for (j = 0; j < (int)n; j++) a += (uint8_t)d[j], b += a;
+        add_32(&z, b % 65521 << 16 | a % 65521);
+        pack_begin(&k, 2);
+        object(&k, AGIT_BLOB, base, 44);
+        entry(&k, 6, n, back_, back(back_, k.t.n - k.at[0])), add(&k.t, z.p, z.n);
+        pack_end(&k);
+        k.id[1] = object_id(AGIT_BLOB, "the quick brown fox jumps over the lazy dog\n!", 45);
+        if (big) memset(&k.id[1], 0x55, sizeof k.id[1]);
+        make_idx(&idx, &k, 0), install(dir, &k, &idx);
+        CODE(big ? AGIT_ERR_LIMIT : 1045, run_in(dir, header_of, &k.id[1]));
+        CHECK(big ? in(dir, 0, P("cat-file -s %H", &k.id[1])) == 1 : is(dir, P("cat-file -s %H", &k.id[1]), "45\n") && !read_one(dir, &k.id[1]));
+        done(&k.t);
+    }
+    done(&z), done(&idx);
+}
+
+static void say_nothing(agit *g, void *arg) { ag_fail(g, *(const int *)arg, "%s", ""); }
+static void nothing_given(void) { /* NULL and "" where something was expected */
+    int code = AGIT_ERR_LIMIT;
+    agit *g;
+    agit_cancel(0), agit_abandon(0), agit_set_output(0, 0, 0), agit_set_input(0, 0, 0), agit_free(0);
+    CHECK(!agit_new(&g));
+    CODE(AGIT_ERR_LIMIT, ag_try(g, say_nothing, &code, 1));
+    CHECK(!*agit_error(g) && !*agit_error(0) && !*agit_git_dir(0) && !*agit_work_tree(0) && agit_run(0, 0, 0) == 2);
+    agit_free(g);
+}
+
+#ifndef AGIT_NO_NET
+static void cut_answers(void) { /* an answer that ends inside a packet, and a name with a NUL in it */
+    static const char whole[] = "000eunpack ok\n0014ok refs/heads/a\n0014ok refs/heads/b\n0000";
+    static const answer names[] = {{"0050" ID " HEAD symref-target:refs/heads/main\n0000", 84, 9, 0, 0, 0}, {"0052" ID " HEAD symref-target:refs/heads/main\0x\n0000", 86, 9, 0, AGIT_ERR_SECURITY, 0}, {"0050" ID " HEAD symref-target:refs/heads/m\0in\n0000", 84, 9, 0, AGIT_ERR_SECURITY, 0}};
+    answer a;
+    text t = {0};
+    size_t i, n;
+    int band;
+    memset(&a, 0, sizeof a);
+    for (band = 0; band < 2; band++)
+        for (n = 0; n < sizeof whole; n++) {
+            const int packets = n == 14 || n == 34 || n == 54; /* nothing is cut: only the end is not said, which old servers do */
+            now_at = P("%d bytes, %s", (int)n, band ? "in a side band" : "as they are");
+            t.n = 0;
+            if (band) pkt(&t, P("\1%S", whole, n), n + 1), add_s(&t, "0000");
+            else add(&t, whole, n);
+            a.p = t.p, a.n = t.n, a.v2 = band;
+            CODE(n == 0 ? AGIT_ERR_REMOTE : n == 14 || n == 34 ? 2 : n == sizeof whole - 1 || packets ? 0 : AGIT_ERR_CORRUPT, run_in(0, report, &a));
+        }
+    t.n = 0, pkt(&t, P("\1%s", whole), sizeof whole);
+    for (n = 1; n < t.n; n++) now_at = P("a side band cut at %d", (int)n), a.p = t.p, a.n = n, a.v2 = 1, CODE(AGIT_ERR_CORRUPT, run_in(0, report, &a));
+    for (i = 0; i < AG_COUNT(names); i++) now_at = P("name %d", (int)i), CODE(names[i].code, run_in(0, advert, (void *)(uintptr_t)&names[i]));
+    done(&t);
+}
+#endif
+
+static void used_again(void) { /* what was wrong with one repository was still said of the next one */
+    const char *dir = P("%s/b-p2-02", W), *bad = P("%s/.git/refs/heads/bad", dir), *next = P("%s/b-p2-02-next", W);
+    agit *g;
+    seen names;
+    memset(&names, 0, sizeof names);
+    fixture(dir), fixture(next);
+    puts_to(P("%s/.git/config", dir), P("%s[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpreciousObjects = true\n", REPO_CONFIG));
+    puts_to(bad, "nonsense\n");
+    g = opened(dir);
+    agit_ref_each(g, "", each, &names);
+    CHECK(g->bad_refs && g->precious && cmd(g, 0, "fsck") == 1);
+    CODE(0, agit_open(g, next));
+    CHECK(!g->bad_refs && !g->precious && cmd(g, 0, "fsck") == 0);
+    CODE(0, agit_open(g, dir));
+    CHECK(agit_open(g, P("%s/none", W)) < 0 && !g->bad_refs && !g->precious && !g->dir && !g->odb && !g->icase && !g->protect_ntfs);
+    agit_free(g), done(&names.t);
+}
+
+static void odd_values(void) { /* values that end in characters that some take for spaces; many values of a name, side by side */
+    static const char *const values[] = {"x\v", "x\f", "\v", "\f", "x \v\f", "\vx", " x\v ", "x\ty", "x\r", 0};
+    const char *dir = P("%s/b-p2-03", W), *config = P("%s/.git/config", dir);
+    agit *g;
+    char *s;
+    size_t i;
+    CHECK(!in(W, 0, P("init %s", dir)));
+    for (i = 0; values[i]; i++) {
+        const char *v[3];
+        now_at = P("value %d", (int)i);
+        g = opened(dir), v[0] = "config", v[1] = "a.b", v[2] = values[i];
+        CHECK(!agit_run(g, 3, v) && !agit_open(g, dir) && !agit_config_get(g, "a.b", &s) && !strcmp(s, values[i]));
+        agit_release(s), agit_free(g);
+    }
+    now_at = "a value that git has written"; /* without quotes */
+    puts_to(config, "[a]\n\tb = x\v\n\tc = x \f ; y\n");
+    g = opened(dir);
+    CHECK(!agit_config_get(g, "a.b", &s) && !strcmp(s, "x\v")), agit_release(s);
+    CHECK(!agit_config_get(g, "a.c", &s) && !strcmp(s, "x \f")), agit_release(s);
+    agit_free(g);
+    now_at = "all of them";
+    puts_to(config, "[k]\n\tz = 1\n[m]\n\tv = 1\n\tv = 2\n\tv = 3\n[n]\n\tz = 1\n");
+    CHECK(!in(dir, 0, "config --unset-all m.v") && holds(config, "[k]\n\tz = 1\n[n]\n\tz = 1\n"));
+    puts_to(config, "[m]\n\tv = 1\n\tw = 0\n\tv = 2\n\tv = 3\n");
+    CHECK(!in(dir, 0, "config --unset-all m.v") && holds(config, "[m]\n\tw = 0\n"));
+}
+
 /* ------------------------------------------------------------------ all of them */
 
 static const struct part {
@@ -1704,6 +2251,13 @@ static const struct part {
 #ifndef AGIT_NO_NET
              {"servers", servers},
 #endif
+             /* the numbers of the audits; some are looked at from outside: cli_test.py, interop_parity.py */
+             {"a-p0-1", unread_packs}, {"a-p0-3", cache_of_a_bad_pack}, {"a-p0-4", persons}, {"b-p0-01", strangers}, {"b-p0-02", half_open}, {"b-p0-03", rings_of_tags}, {"a-p1-1", strict_paths}, {"a-p1-2", prefixes}, {"a-p1-3", damaged_authors},
+             {"a-p1-4", file_and_directory}, {"b-p1-02", json_strings}, {"b-p1-03", no_refs}, {"b-p1-04", versions}, {"a-p2-1", stages}, {"a-p2-2", delta_heads}, {"a-p2-3", nothing_given},
+#ifndef AGIT_NO_NET
+             {"b-p2-01", cut_answers},
+#endif
+             {"b-p2-02", used_again}, {"b-p2-03", odd_values},
              {"sweep-api", sweep_api}, {"sweep-writes", sweep_writes}, {"sweep-memory", sweep_memory}};
 
 typedef struct wish {

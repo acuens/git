@@ -156,7 +156,8 @@ void ag_cmd_archive(agit *g, ag_args *a) {
     gz = !strcmp(format, "tar.gz") || !strcmp(format, "tgz");
     if (!gz && strcmp(format, "tar")) ag_fail(g, AGIT_ERR_ARG, "--format=%s: only tar and tar.gz are supported", format);
     if (g->rt->json && !out) ag_fail(g, AGIT_ERR_ARG, "--json needs -o <file>: the archive goes there");
-    if (*prefix == '/' || strstr(ag_str(g, "/%s/", prefix), "/../")) ag_fail(g, AGIT_ERR_SECURITY, "--prefix=%s would leave the directory where it is unpacked", prefix);
+    k = strlen(prefix);
+    if (k && !ag_path_ok(0, ag_strndup(g, prefix, k - (size_t)ag_ends(prefix, "/")), 1)) ag_fail(g, AGIT_ERR_SECURITY, "--prefix=%s is no path that is safe everywhere", prefix);
     ag_rev_must(g, a->rest[0], 0, &id);
     is_commit = ag_peel(g, &id, AGIT_COMMIT, &id);
     if (!ag_peel(g, &id, AGIT_TREE, &tree)) ag_fail(g, AGIT_ERR_ARG, "'%s' is neither a commit nor a tree", a->rest[0]);

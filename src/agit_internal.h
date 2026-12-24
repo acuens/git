@@ -272,6 +272,7 @@ char *ag_cwd(agit *g);
 char *ag_abs(agit *g, const char *path);  /* absolute, "/" only, no "." or ".." */
 int ag_is_abs(const char *path);
 char *ag_join(agit *g, const char *a, const char *b); /* a/b, or b when that is absolute */
+char *ag_dir_of(agit *g, const char *path); /* what stands before the last '/', and there must be one */
 int64_t ag_now(uint32_t *ns);
 int ag_tz(int64_t t); /* the local offset then, +0800 is 800 */
 uint32_t ag_pid(void);
@@ -431,6 +432,7 @@ typedef struct ag_tree { /* reads a tree */
 } ag_tree;
 void ag_tree_init(ag_tree *t, const ag_obj *o);
 int ag_tree_next(agit *g, ag_tree *t); /* 0 at the end; AGIT_ERR_CORRUPT, AGIT_ERR_SECURITY */
+void ag_tree_check(agit *g, const ag_obj *o); /* all of it, before it is written or called good */
 #define AG_IS_DIR(m) (((m) & 0170000) == 0040000)
 #define AG_IS_LNK(m) (((m) & 0170000) == 0120000)
 #define AG_IS_SUB(m) (((m) & 0170000) == 0160000)
@@ -444,8 +446,10 @@ int ag_path_cmp(const char *a, const char *b); /* bytes: the order of the index 
 int ag_tree_path(agit *g, const agit_oid *tree, const char *path, agit_oid *id, uint32_t *mode);
 
 typedef struct ag_person {
-    const char *name, *mail;
+    const char *name, *mail; /* only with their lengths, never one minus the other: mail is "" when there is no "<...>" */
     size_t name_n, mail_n;
+    size_t who_n; /* from name to the last '>', without the date */
+    int whole;    /* 0: without "<...>", so that there is no name either; 1: without a date that is one; 2: all is there */
     ag_time when;
 } ag_person;
 typedef struct ag_commit { /* points into the object */
@@ -473,7 +477,9 @@ typedef struct ag_tag {
 } ag_tag;
 void ag_tag_parse(agit *g, const ag_obj *o, ag_tag *t);
 /* follows tags (and a commit to its tree) until type; 0 when it ends elsewhere */
+/* a tag, or a commit for its tree, to the object of the type: 0 when it leads to none. type 0: whatever is no tag, there or not */
 int ag_peel(agit *g, const agit_oid *id, int type, agit_oid *out);
+void ag_untag(agit *g, agit_oid *id, int *steps); /* one step of it. A damaged pack may have a tag of itself */
 /* "Name <mail> 1700000000 +0100"; who: "Name <mail>" instead of what is configured. must == 0: something even when nothing is */
 char *ag_ident(agit *g, int author, const char *who, int must);
 const char *ag_subject(const char *msg, size_t n, size_t *len);      /* the first paragraph: its start and length */
@@ -483,6 +489,7 @@ char *ag_clean_message(agit *g, const char *s, int comments);
 /* ------------------------------------------------------------------ refs, revisions (agit_ref.c, agit_rev.c) */
 
 int ag_ref_ok(const char *name, int one_level);
+int ag_ref_place(const char *name); /* and it is below refs/, HEAD or like ORIG_HEAD: .git/config is no ref, not in capitals either */
 /* 1 and what it names, 0 when there is none. *last (may be NULL): the ref at the end of the symbolic ones, name itself
  * when it is none; also when that one does not exist, as HEAD in a new repository */
 int ag_ref(agit *g, const char *name, agit_oid *id, char **last);
@@ -719,7 +726,8 @@ typedef struct ag_update { /* what a fetch has done to our refs */
 } ag_update;
 typedef struct ag_remote {
     char *name; /* NULL: a URL was given */
-    char *url, *push_url;
+    char *url;
+    const char *as; /* what the configuration calls it: the name, or the URL as it was given, without user and password */
     agit *local; /* the repository, when it is one on this machine */
     struct ag_http *http;
     ag_rref *refs;
@@ -814,6 +822,7 @@ void ag_find_repo(agit *g, const char *start);
 void ag_repo_open(agit *g, const char *dir, const char *work);
 int ag_repo_try(agit *g, const char *path); /* a repository on disk by its path, bare or not: 0 when it is none */
 void ag_repo_close(agit *g);
+agit *ag_repo_other(agit *g); /* room for a second repository, closed at the end of the command, however that comes */
 char *ag_init_repo(agit *g, const char *path, const char *branch, int bare, int *again);
 void ag_print_summary(agit *g, const agit_oid *old_tree, const agit_oid *new_tree, int stat);
 void ag_fetch_run(agit *g, ag_remote *r, const char *const *specs, size_t n_specs, int tags, int prune, int depth, const char *msg);

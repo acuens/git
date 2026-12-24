@@ -10,24 +10,23 @@ static int hfs_ignored(uint32_t c) {
     return (c >= 0x200C && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x206A && c <= 0x206F) || c == 0xFEFF;
 }
 
-static int is_dotgit(const char *s, size_t n) {
-    size_t i = 0, k = 0;
-    if (n >= 4 && !ag_icmpn(s, ".git", 4)) i = 4;
-    else if (n >= 5 && !ag_icmpn(s, "git~1", 5)) i = 5; /* its short name on FAT and NTFS */
-    if (i) {
-        while (i < n && (s[i] == ' ' || s[i] == '.')) i++;
-        if (i == n || s[i] == ':') return 1;
-    }
-    for (i = 0; i < n;) {
+/* .git, or its short name on FAT and NTFS (any that it could have when all != 0); dots, spaces and a stream behind it change nothing */
+static int is_dotgit(const char *s, size_t n, int all) {
+    const char *name = ".git";
+    size_t k = 0, m;
+    for (; n; s += m, n -= m) {
         uint32_t c = 0;
-        const size_t m = ag_utf8(s + i, n - i, &c);
-        if (!m) return 0;
-        i += m;
-        if (hfs_ignored(c)) continue;
-        if (k == 4 || c > 127 || ag_lower((int)c) != ".git"[k]) return 0;
-        k++;
+        m = ag_utf8(s, n, &c);
+        if (m && hfs_ignored(c)) continue;
+        if (!m || c > 127) return 0;
+        if (!k && c != '.') name = "git~1";
+        if (name[k]) {
+            if (ag_lower((int)c) != name[k] && !(all && k == 4 && c >= '1' && c <= '9')) return 0;
+            k++;
+        } else if (c == ':') return 1;
+        else if (c != ' ' && c != '.') return 0;
     }
-    return k == 4;
+    return k && !name[k];
 }
 
 static int is_device(const char *s, size_t n) {
@@ -43,7 +42,7 @@ static int is_device(const char *s, size_t n) {
     return k == 5 && (uint8_t)s[3] == 0xC2 && ((uint8_t)s[4] == 0xB9 || (uint8_t)s[4] == 0xB2 || (uint8_t)s[4] == 0xB3); /* superscript digits count too */
 }
 
-static int win_ok(const char *s, size_t n) { return !is_device(s, n) && s[n - 1] != '.' && s[n - 1] != ' '; }
+static int win_ok(const char *s, size_t n) { return !is_device(s, n) && s[n - 1] != '.' && s[n - 1] != ' '; } /* Windows would open another file */
 
 int ag_name_ok(const agit *g, const char *s, size_t n, int strict) {
     const int ntfs = !g || AG_WIN || g->protect_ntfs;
@@ -51,14 +50,11 @@ int ag_name_ok(const agit *g, const char *s, size_t n, int strict) {
     if (!n || (n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.')) return 0;
     for (i = 0; i < n; i++)
         if (!s[i] || s[i] == '/' || (ntfs && s[i] == '\\')) return 0;
-    if (is_dotgit(s, n)) return 0;
+    if (is_dotgit(s, n, !g && strict)) return 0;
     if (!strict || (g && !AG_WIN)) return 1;
-    if (memchr(s, ':', n) || is_device(s, n)) return 0;
-    if (AG_WIN && g) {
-        if (!win_ok(s, n)) return 0;
-        for (i = 0; i < n; i++)
-            if ((uint8_t)s[i] < 32 || strchr("<>\"|?*", s[i])) return 0;
-    }
+    if (!win_ok(s, n)) return 0;
+    for (i = 0; i < n; i++)
+        if ((uint8_t)s[i] < 32 || strchr(":<>\"|?*", s[i])) return 0;
     return 1;
 }
 
@@ -100,9 +96,11 @@ int ag_name_cmp(const char *a, size_t an, int adir, const char *b, size_t bn, in
 
 int ag_path_cmp(const char *a, const char *b) { return strcmp(a, b); }
 
+static const char *text_of(const ag_obj *o) { return o->n ? (const char *)o->p : ""; } /* no arithmetic with NULL */
+
 void ag_tree_init(ag_tree *t, const ag_obj *o) {
     memset(t, 0, sizeof *t);
-    t->p = (const char *)o->p, t->end = t->p + o->n;
+    t->p = text_of(o), t->end = t->p + o->n;
 }
 
 int ag_tree_next(agit *g, ag_tree *t) {
@@ -132,6 +130,29 @@ int ag_tree_next(agit *g, ag_tree *t) {
     return 1;
 }
 
+/* All of it, and that no file has the name of a directory: "a", "a-" and "a/" are in order, but the two are not side by
+ * side. What lies between them begins with the name, so the files that could be meant are a stack */
+typedef struct part {
+    const char *p;
+    size_t n;
+} part;
+void ag_tree_check(agit *g, const ag_obj *o) {
+    part *a = 0;
+    size_t n = 0, cap = 0;
+    ag_tree t;
+    ag_tree_init(&t, o);
+    while (ag_tree_next(g, &t)) {
+        while (n && (a[n - 1].n > t.len || memcmp(a[n - 1].p, t.name, a[n - 1].n))) n--;
+        if (AG_IS_DIR(t.mode)) {
+            if (n && a[n - 1].n == t.len) ag_fail(g, AGIT_ERR_CORRUPT, "a tree is damaged: %s is a file and a directory", ag_quoted(g, t.name));
+            continue;
+        }
+        AG_ROOM(g, a, n, cap, part);
+        a[n].p = t.name, a[n++].n = t.len;
+    }
+    ag_free(a);
+}
+
 int ag_tree_path(agit *g, const agit_oid *tree, const char *path, agit_oid *id, uint32_t *mode) {
     *id = *tree, *mode = 0040000;
     while (*path) {
@@ -154,28 +175,35 @@ int ag_tree_path(agit *g, const agit_oid *tree, const char *path, agit_oid *id, 
 
 /* ------------------------------------------------------------------ commits and tags */
 
+static size_t digits(const char *s, const char *end) {
+    const char *e = s;
+    while (e < end && *e >= '0' && *e <= '9') e++;
+    return (size_t)(e - s);
+}
+
+/* as git reads it: the address ends at the first '>', the date begins behind the last one, and is none without its zone */
 void ag_person_parse(const char *s, size_t n, ag_person *p) {
-    const char *end = s + n, *lt = (const char *)memchr(s, '<', n), *gt = end, *q;
-    uint64_t t = 0, z = 0;
+    const char *end, *lt, *gt, *q;
+    uint64_t t, z;
+    size_t k = n;
     memset(p, 0, sizeof *p);
     p->name = p->mail = "";
-    if (!lt) {
-        p->name = s, p->name_n = n;
-        return;
-    }
-    while (gt > lt && *gt != '>') gt--; /* the last one: a mail address may hold anything */
-    if (gt == lt) gt = end;
-    p->name = s, p->name_n = (size_t)(lt - s);
-    while (p->name_n && p->name[p->name_n - 1] == ' ') p->name_n--;
-    p->mail = lt + 1, p->mail_n = (size_t)(gt - lt - 1);
-    if (gt == end) return;
-    for (q = gt + 1; q < end && *q == ' ';) q++;
-    n = 0;
-    while (q + n < end && q[n] >= '0' && q[n] <= '9') n++;
-    if (!ag_number(q, n, 10, (uint64_t)1 << 40, &t)) return;
-    p->when.t = (int64_t)t;
+    if (!n) return;
+    p->name = s, end = s + n;
+    while (k && s[k - 1] != '>') k--;
+    p->who_n = k ? k : n;
+    lt = (const char *)memchr(s, '<', n);
+    gt = lt ? (const char *)memchr(lt, '>', (size_t)(end - lt)) : 0;
+    if (!gt) return;
+    p->whole = 1, p->mail = lt + 1, p->mail_n = (size_t)(gt - lt) - 1, p->name_n = (size_t)(lt - s);
+    while (p->name_n && s[p->name_n - 1] == ' ') p->name_n--;
+    for (q = s + k; q < end && *q == ' ';) q++;
+    if (!ag_number(q, n = digits(q, end), 10, (uint64_t)1 << 40, &t)) return;
+    p->when.t = (int64_t)t; /* git sorts by it, but shows no date without a zone */
     for (q += n; q < end && *q == ' ';) q++;
-    if (end - q == 5 && (*q == '+' || *q == '-') && ag_number(q + 1, 4, 10, 9999, &z)) p->when.tz = *q == '-' ? -(int)z : (int)z;
+    if (q == end || (*q != '+' && *q != '-') || !(n = digits(q + 1, end))) return;
+    if (ag_number(q + 1, n, 10, 9999, &z)) p->when.tz = *q == '-' ? -(int)z : (int)z;
+    p->whole = 2;
 }
 
 /* "word value\n": the value, *p goes to the next line. NULL when the line begins with another word */
@@ -193,7 +221,7 @@ static const char *field(const char **p, const char *end, const char *word, size
 static int object_id(const char *v, size_t n, agit_oid *id) { return v && n == 40 && ag_oid_hex(v, id); }
 
 void ag_commit_parse(agit *g, const ag_obj *o, ag_commit *c) {
-    const char *p = (const char *)o->p, *end = p + o->n, *v;
+    const char *p = text_of(o), *end = p + o->n, *v;
     size_t n = 0, cap = 0;
     agit_oid id;
     memset(c, 0, sizeof *c);
@@ -227,7 +255,7 @@ wrong:
 }
 
 void ag_tag_parse(agit *g, const ag_obj *o, ag_tag *t) {
-    const char *p = (const char *)o->p, *end = p + o->n, *v;
+    const char *p = text_of(o), *end = p + o->n, *v;
     size_t n = 0;
     memset(t, 0, sizeof *t);
     v = field(&p, end, "object", &n);
@@ -243,34 +271,36 @@ void ag_tag_parse(agit *g, const ag_obj *o, ag_tag *t) {
     t->msg = p, t->msg_n = (size_t)(end - p);
 }
 
+void ag_untag(agit *g, agit_oid *id, int *steps) {
+    ag_obj o;
+    ag_tag t;
+    ag_tick(g);
+    if (++*steps > AGIT_MAX_TAG_DEPTH) ag_fail(g, AGIT_ERR_LIMIT, "the tag %H leads nowhere: more than %u steps", id, (unsigned)AGIT_MAX_TAG_DEPTH);
+    ag_get_obj(g, id, AGIT_TAG, &o);
+    ag_tag_parse(g, &o, &t);
+    *id = t.id;
+    ag_free(o.p);
+}
+
 int ag_peel(agit *g, const agit_oid *id, int type, agit_oid *out) {
     agit_oid at = *id;
-    int steps;
-    for (steps = 0; steps < 64; steps++) {
-        uint64_t size;
-        const int t = ag_header(g, &at, &size);
-        ag_obj o;
-        if (t == type) {
-            *out = at;
-            return 1;
-        }
-        if (t == AGIT_TAG) {
-            ag_tag x;
+    int t, steps = 0;
+    uint64_t size;
+    while ((t = ag_header(g, &at, &size)) != type) {
+        if (t == AGIT_TAG) ag_untag(g, &at, &steps);
+        else if (!type) break;
+        else if (!t) ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", &at);
+        else if (t == AGIT_COMMIT && type == AGIT_TREE) {
+            ag_obj o;
+            ag_commit c;
             ag_get_obj(g, &at, t, &o);
-            ag_tag_parse(g, &o, &x);
-            at = x.id;
-        } else if (t == AGIT_COMMIT && type == AGIT_TREE) {
-            ag_commit x;
-            ag_get_obj(g, &at, t, &o);
-            ag_commit_parse(g, &o, &x);
-            at = x.tree;
-            ag_free(x.parents);
-        } else if (!t) {
-            ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", &at);
+            ag_commit_parse(g, &o, &c);
+            at = c.tree;
+            ag_free(c.parents), ag_free(o.p);
         } else return 0;
-        ag_free(o.p);
     }
-    return 0;
+    *out = at;
+    return 1;
 }
 
 /* ------------------------------------------------------------------ writing them */
@@ -320,7 +350,10 @@ char *ag_ident(agit *g, int author, const char *who, int must) {
 }
 
 const char *ag_subject(const char *msg, size_t n, size_t *len) {
-    const char *end = msg + n, *s = msg, *e;
+    const char *end, *s = msg, *e;
+    *len = 0;
+    if (!n) return "";
+    end = msg + n;
     while (s < end && ag_space((uint8_t)*s)) s++;
     while (s > msg && s[-1] != '\n') s--; /* spaces in front of the first line stay */
     for (e = s; e < end;) {

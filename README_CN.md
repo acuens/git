@@ -40,8 +40,8 @@ acuens-git --selftest
 
 **登录。** 服务器索要之前不发送任何凭据。之后依次尝试：URL 中的用户名与密码；用 `-c http.extraHeader="Authorization: ..."` 给出的
 请求头；`GIT_USERNAME` 与 `GIT_PASSWORD`；`GH_TOKEN`（只发给 github.com）；`credential.helper`（只认用户自己的配置，不认仓库里的）；
-最后在终端询问（带 `--json` 或 `GIT_TERMINAL_PROMPT=0` 时不问）。本程序不保存其中任何一项。`clone` 的 URL 中带有密码时，密码只用于连接，
-不写入 `.git/config`。
+最后在终端询问（带 `--json` 或 `GIT_TERMINAL_PROMPT=0` 时不问）。本程序不保存其中任何一项。`clone`、`push -u`、`remote add`、
+`remote set-url` 的 URL 中带有用户名与密码时，不写入 `.git/config`；服务器重定向到别处时，给原服务器的凭据一概不带过去。
 
 ```sh
 GH_TOKEN=... acuens-git push origin main

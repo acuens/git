@@ -12,7 +12,8 @@ name: Release
 # tarball (git archive: the tracked files; the dependencies are not in it, deps.lock
 # pins them); build (read-only, from the tag) fetches them by deps.lock, builds, tests
 # and audits the program with HTTP and without (acuens-git-nonet) on Linux and Windows;
-# macos does the same for Apple silicon when asked for, and its failure stops nothing;
+# macos does the same for Apple silicon only when asked for (-f macos=true: its runners
+# are scarce, and a release does not wait for them), and its failure stops nothing;
 # publish computes checksums, attests the programs and the source (Rekor) and creates
 # the release. If Rekor or the release API fails, re-run only the failed job: nothing
 # is rebuilt.
@@ -30,7 +31,7 @@ on:
       macos:
         description: Also the programs for macOS (left out when that build fails)
         type: boolean
-        default: true
+        default: false
 
 permissions: {}
 

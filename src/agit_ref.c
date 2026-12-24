@@ -6,14 +6,9 @@
 
 #include <stdlib.h>
 
-typedef struct packed_ref {
-    const char *name;
-    agit_oid id, peeled;
-    int has_peeled;
-} packed_ref;
 struct ag_packed {
     char *text; /* the names point into it */
-    packed_ref *a;
+    ag_ref_ent *a;
     size_t n, cap;
     ag_stat st;
 };
@@ -38,6 +33,11 @@ int ag_ref_ok(const char *s, int one_level) {
         if (!s[n]) return parts > 1 || one_level;
         s += n + 1;
     }
+}
+
+int ag_ref_place(const char *s) {
+    if (!ag_ref_ok(s, 1)) return 0;
+    return ag_starts(s, "refs/") || !strcmp(s, "HEAD") || (ag_ends(s, "_HEAD") && strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == strlen(s));
 }
 
 int agit_check_ref(const char *name, int one_level) { return name && ag_ref_ok(name, one_level) ? AGIT_OK : AGIT_ERR_ARG; }
@@ -95,10 +95,7 @@ static struct ag_packed *packed(agit *g) {
             p->a[p->n - 1].has_peeled = 1;
         } else if (*s && *s != '#') {
             if (p->n >= AGIT_MAX_REFS) ag_fail(g, AGIT_ERR_LIMIT, "more than %u refs", (unsigned)AGIT_MAX_REFS);
-            if (p->n >= p->cap) {
-                p->cap = p->cap + p->cap / 2 + 64;
-                p->a = (packed_ref *)ag_realloc(g, p->a, ag_mul(g, p->cap, sizeof *p->a));
-            }
+            AG_ROOM(g, p->a, p->n, p->cap, ag_ref_ent);
             memset(&p->a[p->n], 0, sizeof *p->a);
             if (!ag_oid_hex(s, &p->a[p->n].id) || s[40] != ' ' || !ag_ref_ok(s + 41, 1)) goto wrong;
             p->a[p->n].name = s + 41;
@@ -148,7 +145,7 @@ static int loose(agit *g, const char *name, agit_oid *id, char **target) {
 char *ag_symref(agit *g, const char *name) {
     agit_oid id;
     char *t = 0;
-    return ag_ref_ok(name, 1) && loose(g, name, &id, &t) == 2 ? t : 0;
+    return ag_ref_place(name) && loose(g, name, &id, &t) == 2 ? t : 0;
 }
 
 int ag_ref(agit *g, const char *name, agit_oid *id, char **last) {
@@ -157,8 +154,8 @@ int ag_ref(agit *g, const char *name, agit_oid *id, char **last) {
     for (depth = 0; depth <= AGIT_MAX_SYMREF_DEPTH; depth++) {
         int kind;
         if (last) *last = at;
-        if (!ag_ref_ok(at, 1)) {
-            if (depth) ag_fail(g, AGIT_ERR_SECURITY, "the symbolic ref '%s' leads to '%s', which is no name of a ref", name, at);
+        if (!ag_ref_place(at)) {
+            if (depth) ag_fail(g, AGIT_ERR_SECURITY, "the symbolic ref '%s' leads to '%s', no name of a ref", name, at);
             return 0;
         }
         kind = loose(g, at, id, &t);
@@ -220,7 +217,7 @@ static int cmp_ent(const void *a, const void *b) { return strcmp(((const ag_ref_
 
 ag_ref_ent *ag_refs(agit *g, const char *prefix, size_t *count) {
     listing l;
-    size_t i, files;
+    size_t i, files, at = 0;
     const struct ag_packed *p;
     memset(&l, 0, sizeof l);
     l.prefix = prefix;
@@ -231,14 +228,12 @@ ag_ref_ent *ag_refs(agit *g, const char *prefix, size_t *count) {
     if (files) qsort(l.a, files, sizeof *l.a, cmp_ent);
     p = packed(g);
     for (i = packed_at(p, prefix); i < p->n && ag_starts(p->a[i].name, prefix); i++) {
-        ag_ref_ent key, *e;
-        memset(&key, 0, sizeof key);
-        key.name = ag_strdup(g, p->a[i].name);
-        if (files && bsearch(&key, l.a, files, sizeof key, cmp_ent)) continue;
+        int c = 1;
+        while (at < files && (c = cmp_ent(&l.a[at], &p->a[i])) < 0) at++;
+        if (at < files && !c) continue; /* the file counts */
         AG_ROOM(g, l.a, l.n, l.cap, ag_ref_ent);
-        e = &l.a[l.n++];
-        *e = key;
-        e->id = p->a[i].id, e->peeled = p->a[i].peeled, e->has_peeled = p->a[i].has_peeled;
+        l.a[l.n] = p->a[i];
+        l.a[l.n++].name = ag_strdup(g, p->a[i].name);
     }
     if (l.n > files) qsort(l.a, l.n, sizeof *l.a, cmp_ent);
     *count = l.n;
@@ -342,8 +337,7 @@ typedef struct update {
 } update;
 
 static void check_name(agit *g, const char *name) {
-    if (!ag_ref_ok(name, 1) || (!ag_starts(name, "refs/") && strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_-") != strlen(name)))
-        ag_fail(g, AGIT_ERR_ARG, "'%s' is not a valid name of a ref", name);
+    if (!ag_ref_place(name)) ag_fail(g, AGIT_ERR_ARG, "'%s' is not a valid name of a ref", name);
 }
 
 /* "a" and "a/b" cannot both be refs */
@@ -459,16 +453,8 @@ static void put_packed(agit *g, ag_file *f, const ag_ref_ent *a, size_t n) {
         int has = a[i].has_peeled;
         uint64_t size;
         if (!has && ag_header(g, &a[i].id, &size) == AGIT_TAG) {
-            ag_obj o;
-            ag_tag t;
-            ag_get_obj(g, &a[i].id, AGIT_TAG, &o);
-            ag_tag_parse(g, &o, &t);
-            has = ag_peel(g, &t.id, t.type, &peeled);
-            while (has && ag_header(g, &peeled, &size) == AGIT_TAG) {
-                ag_get_obj(g, &peeled, AGIT_TAG, &o);
-                ag_tag_parse(g, &o, &t);
-                peeled = t.id;
-            }
+            ag_peel(g, &a[i].id, 0, &peeled);
+            has = ag_has(g, &peeled);
         }
         ag_fmt(g, &b, "%H %s\n", &a[i].id, a[i].name);
         if (has) ag_fmt(g, &b, "^%H\n", &peeled);
@@ -486,8 +472,8 @@ static ag_ref_ent *unpacked(agit *g, size_t more, size_t *n) {
     ag_ref_ent *a = (ag_ref_ent *)ag_zalloc(g, ag_mul(g, p->n + more + 1, sizeof *a));
     size_t i;
     for (i = 0; i < p->n; i++) {
-        a[i].name = ag_strdup(g, p->a[i].name);
-        a[i].id = p->a[i].id, a[i].peeled = p->a[i].peeled, a[i].has_peeled = p->a[i].has_peeled;
+        a[i] = p->a[i];
+        a[i].name = ag_strdup(g, a[i].name);
     }
     *n = p->n;
     return a;
@@ -505,6 +491,7 @@ static void delete_ref(agit *g, void *arg) {
     ag_mkparents(g, file);
     f = ag_lock(g, file);
     kind = loose(g, u->name, &id, &t);
+    if (kind < 0) ag_fail(g, AGIT_ERR_CORRUPT, "the ref '%s' is damaged, and stays", u->name); /* whatever that file is */
     p = packed(g);
     i = packed_at(p, u->name);
     if (i < p->n && strcmp(p->a[i].name, u->name)) i = p->n;

@@ -134,9 +134,20 @@ static void put_person(agit *g, const style *s, ag_buf *b, const ag_person *p, c
         const char *at = p->mail_n ? (const char *)memchr(p->mail, '@', p->mail_n) : 0;
         ag_put(g, b, p->mail, at ? (size_t)(at - p->mail) : p->mail_n);
     } else {
-        const char *m = what == 'D' ? "rfc" : what == 't' ? "unix" : what == 'i' ? "iso" : what == 'I' ? "iso-strict" : what == 's' ? "short" : what == 'r' ? "relative" : what == 'h' ? "human" : s->date;
-        if (!ag_date_put(g, b, p->when, m)) ag_date_put(g, b, p->when, "default");
+        static const char forms[] = "Drfc\0tunix\0iiso\0Iiso-strict\0sshort\0rrelative\0hhuman\0";
+        const char *f, *m = s->date;
+        ag_time t = {0, 0};
+        if (p->whole > 1) t = p->when;
+        AG_EACH(f, forms)
+            if (*f == what) m = f + 1;
+        if (!ag_date_put(g, b, t, m)) ag_date_put(g, b, t, "default");
     }
+}
+
+static void put_lines(agit *g, const style *s, ag_buf *b, const ag_person *p, const char *word, const char *date) { /* date NULL: not that line */
+    if (!p->whole) return;
+    ag_fmt(g, b, "%s %S <%S>\n", word, p->name, p->name_n, p->mail, p->mail_n);
+    if (date) ag_puts(g, b, date), put_person(g, s, b, p, 0), ag_putc(g, b, '\n');
 }
 
 static void put_ids(agit *g, ag_buf *b, const ag_cm *m, int abbrev) {
@@ -147,6 +158,7 @@ static void put_ids(agit *g, ag_buf *b, const ag_cm *m, int abbrev) {
 /* one placeholder after the "%": how many characters it takes, 0 when it is none */
 static size_t put_one(agit *g, style *s, ag_buf *b, const entry *e, const char *f) {
     const ag_cm *m = e->m;
+    const ag_person *who;
     uint64_t v;
     size_t n;
     switch (*f) {
@@ -173,7 +185,9 @@ static size_t put_one(agit *g, style *s, ag_buf *b, const entry *e, const char *
     case 'a':
     case 'c':
         if (!f[1] || !strchr("nNeElLdDtiIsrh", f[1])) return 0;
-        put_person(g, s, b, *f == 'a' ? &e->c.author : &e->c.committer, f[1]);
+        who = *f == 'a' ? &e->c.author : &e->c.committer;
+        if (who->whole < (strchr("nNeElL", f[1]) ? 1 : 2)) return strchr("nedDtir", f[1]) ? 2 : 0; /* git leaves the others as they stand */
+        put_person(g, s, b, who, f[1]);
         return 2;
     case 'f': {
         ag_buf t = {0};
@@ -275,12 +289,8 @@ static void put_entry(agit *g, style *s, ag_buf *b, const entry *e) {
         return;
     }
     if (m->n_parents > 1) ag_puts(g, b, "Merge: "), put_ids(g, b, m, 1), ag_putc(g, b, '\n');
-    ag_fmt(g, b, "%s %S <%S>\n", s->kind == FULLER ? "Author:    " : "Author:", e->c.author.name, e->c.author.name_n, e->c.author.mail, e->c.author.mail_n);
-    if (s->kind == MEDIUM) ag_puts(g, b, "Date:   "), put_person(g, s, b, &e->c.author, 'd'), ag_putc(g, b, '\n');
-    if (s->kind == FULLER) ag_puts(g, b, "AuthorDate: "), put_person(g, s, b, &e->c.author, 'd'), ag_putc(g, b, '\n');
-    if (s->kind == FULL || s->kind == FULLER)
-        ag_fmt(g, b, "%s %S <%S>\n", s->kind == FULLER ? "Commit:    " : "Commit:", e->c.committer.name, e->c.committer.name_n, e->c.committer.mail, e->c.committer.mail_n);
-    if (s->kind == FULLER) ag_puts(g, b, "CommitDate: "), put_person(g, s, b, &e->c.committer, 'd'), ag_putc(g, b, '\n');
+    put_lines(g, s, b, &e->c.author, s->kind == FULLER ? "Author:    " : "Author:", s->kind == FULLER ? "AuthorDate: " : s->kind == MEDIUM ? "Date:   " : 0);
+    if (s->kind == FULL || s->kind == FULLER) put_lines(g, s, b, &e->c.committer, s->kind == FULLER ? "Commit:    " : "Commit:", s->kind == FULLER ? "CommitDate: " : 0);
     ag_putc(g, b, '\n');
     put_message(g, b, e, s->kind == SHORT);
 }
@@ -311,13 +321,15 @@ static void json_patch(agit *g, ag_changes *c, const ag_dopt *d, ag_ignore *ig, 
     const size_t at = g->rt->out.n + 9;
     ag_dopt o = *d;
     char *text;
+    size_t n;
     ag_out(g, ",\"patch\":");
     memset(&o, 0, sizeof o);
     o.patch = 1, o.context = d->context;
     ag_diff_print(g, c, &o, ig, ix);
-    text = ag_strndup(g, g->rt->out.p + at, g->rt->out.n - at);
+    n = g->rt->out.n - at;
+    text = ag_strndup(g, g->rt->out.p + at, n);
     g->rt->out.n = at;
-    ag_out(g, "%j", text);
+    ag_out(g, "%J", text, n);
     ag_free(text);
 }
 
@@ -568,8 +580,8 @@ static int picked(agit *g, const picks *p, const ag_cm *c) {
     if ((p->merges > 0 && c->n_parents < 2) || (p->merges < 0 && c->n_parents > 1) || c->date > p->until) return 0;
     if (!p->author && !p->committer && !p->grep) return 1;
     load_entry(g, &e, c);
-    ok = (!p->author || contains(e.c.author.name, (size_t)(e.c.author.mail - e.c.author.name) + e.c.author.mail_n, p->author, p->icase)) &&
-         (!p->committer || contains(e.c.committer.name, (size_t)(e.c.committer.mail - e.c.committer.name) + e.c.committer.mail_n, p->committer, p->icase)) &&
+    ok = (!p->author || contains(e.c.author.name, e.c.author.who_n, p->author, p->icase)) &&
+         (!p->committer || contains(e.c.committer.name, e.c.committer.who_n, p->committer, p->icase)) &&
          (!p->grep || contains(e.c.msg, e.c.msg_n, p->grep, p->icase));
     free_entry(&e);
     return ok;
@@ -725,6 +737,7 @@ void ag_cmd_show(agit *g, ag_args *a) {
     for (i = 0; i < n; i++) {
         agit_oid id;
         ag_obj x;
+        int steps = 0;
         ag_rev_must(g, what[i], 0, &id);
         for (;;) { /* a tag, then what it is a tag of */
             ag_get_obj(g, &id, 0, &x);
@@ -740,14 +753,12 @@ void ag_cmd_show(agit *g, ag_args *a) {
                 } else {
                     if (between) ag_out(g, "\n");
                     ag_out(g, "%stag %S%s\n", s.color ? "\033[33m" : "", t.name, t.name_n, s.color ? "\033[m" : "");
-                    if (t.has_tagger) {
-                        put_person(g, &s, &b, &t.tagger, 'd');
-                        ag_out(g, "Tagger: %S <%S>\nDate:   %s\n", t.tagger.name, t.tagger.name_n, t.tagger.mail, t.tagger.mail_n, ag_cstr(g, &b));
-                    }
-                    ag_out(g, "\n%S", t.msg, t.msg_n);
+                    if (t.has_tagger) put_lines(g, &s, &b, &t.tagger, "Tagger:", "Date:   ");
+                    ag_out(g, "%s\n%S", ag_cstr(g, &b), t.msg, t.msg_n);
                     between = 1, s.shown = 0;
                 }
-                id = t.id;
+                ag_free(b.p), ag_free(x.p);
+                ag_untag(g, &id, &steps);
             }
         }
         if (x.type == AGIT_COMMIT) {

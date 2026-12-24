@@ -46,6 +46,7 @@ static int next(scan *c) {
     return x;
 }
 
+static int is_space(int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; } /* as git has it: not the other two of ag_space */
 static int is_word(int c) { return (ag_lower(c) >= 'a' && ag_lower(c) <= 'z') || (c >= '0' && c <= '9') || c == '-'; }
 
 static void header(agit *g, scan *c) {
@@ -110,7 +111,7 @@ static void variable(agit *g, scan *c) {
                 continue;
             }
             ag_putc(g, &c->value, x);
-            if (quoted || !ag_space(x)) keep = c->value.n;
+            if (quoted || !is_space(x)) keep = c->value.n;
         }
         c->value.n = keep; /* no spaces at the end */
     } else {
@@ -130,7 +131,7 @@ static int step(agit *g, scan *c) {
         c->start = c->at;
         x = peek(c);
         if (x < 0) return 0;
-        if (ag_space(x)) next(c);
+        if (is_space(x)) next(c);
         else if (x == ';' || x == '#') {
             while ((x = next(c)) >= 0 && x != '\n') {}
         } else break;
@@ -156,7 +157,7 @@ static char *lower_ends(agit *g, const char *key) { /* "Core.AutoCRLF", "branch.
 
 char *ag_cfg_key(agit *g, const char *key) {
     const char *first = strchr(key, '.'), *last = strrchr(key, '.'), *s;
-    if (!first || first == key || !last[1] || !((ag_lower(last[1]) >= 'a' && ag_lower(last[1]) <= 'z'))) return 0;
+    if (!first || last == key || !last[1] || !((ag_lower(last[1]) >= 'a' && ag_lower(last[1]) <= 'z'))) return 0;
     for (s = key; *s; s++)
         if (((s < first || s > last) && !is_word(*s)) || *s == '\n') return 0;
     return lower_ends(g, key);
@@ -404,7 +405,7 @@ static void put_section(agit *g, ag_buf *b, const char *section) {
 
 static void put_variable(agit *g, ag_buf *b, const char *name, const char *value) {
     const size_t n = strlen(value);
-    const int quote = n && (value[0] == ' ' || value[n - 1] == ' ' || strpbrk(value, ";#\r"));
+    const int quote = n && (value[0] == ' ' || strchr(" \v\f", value[n - 1]) || strpbrk(value, ";#\r"));
     const char *s;
     ag_fmt(g, b, quote ? "\t%s = \"" : "\t%s = ", name);
     for (s = value; *s; s++) {
@@ -457,8 +458,8 @@ static void set(agit *g, void *arg) {
             if (inside && !vars && !c->value && n_cut > first) {
                 size_t k = after;
                 for (i = first; k < sc.start; k++) {
-                    if (i < n_cut && k == cut[i].from) k = cut[i++].to;
-                    if (k < sc.start && !ag_space((uint8_t)text[k])) break;
+                    while (i < n_cut && k == cut[i].from) k = cut[i++].to; /* one may begin where the other ends */
+                    if (k < sc.start && !is_space((uint8_t)text[k])) break;
                 }
                 if (k >= sc.start) cut[first].from = line_start(text, from), cut[first].to = sc.start, n_cut = first + 1;
             }

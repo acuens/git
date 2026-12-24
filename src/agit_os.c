@@ -723,12 +723,10 @@ char *ag_readlink(agit *g, const char *path) {
 
 int ag_symlink(agit *g, const char *target, const char *path) {
 #if AG_WIN
-    char *dir = ag_strdup(g, path), *full;
+    char *dir = ag_dir_of(g, path), *full = ag_join(g, dir, target);
     wchar_t *t = (wchar_t *)ag_alloc(g, sizeof(wchar_t) * PATH_MAX_W), *p;
     DWORD flags = 2; /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */
     int ok;
-    *strrchr(dir, '/') = 0;
-    full = ag_join(g, dir, target);
     if (ag_isdir(g, full)) flags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, t, PATH_MAX_W)) return 0;
     for (p = t; *p; p++)
@@ -821,6 +819,8 @@ int ag_is_abs(const char *p) {
     if (AG_WIN && ((p[0] | 32) >= 'a' && (p[0] | 32) <= 'z') && p[1] == ':') return 1;
     return p[0] == '/' || (AG_WIN && p[0] == '\\');
 }
+
+char *ag_dir_of(agit *g, const char *path) { return ag_strndup(g, path, (size_t)(strrchr(path, '/') - path)); }
 
 char *ag_join(agit *g, const char *a, const char *b) {
     if (ag_is_abs(b) || !*a) return ag_strdup(g, b);

@@ -419,7 +419,7 @@ static void names(agit *g, input *in) {
     if (*second) second++;
     ag_quote(g, &b, path, 0);
     ag_columns(path, strlen(path));
-    if (!agit_check_path(path)) MUST(*path && *path != '/' && !strstr(path, "..") + (strstr(path, "..") != 0));
+    if (!agit_check_path(path)) MUST(*path && *path != '/' && !strpbrk(path, "\\:<>\"|?*\n") && !strstr(path, "./") && !strstr(path, " /") && !ag_ends(path, ".") && !ag_ends(path, " "));
     if (!agit_check_ref(path, 1)) MUST(!strstr(path, "..") && !strchr(path, ' ') && !ag_ends(path, ".lock"));
     ag_person_parse(s, strlen(s), &p);
     if (ag_date_parse(g, path, &t)) ag_date_put(g, &b, t, second), ag_date_put(g, &b, t, "rfc");
@@ -573,6 +573,7 @@ static void seeds(agit *g, void *arg) {
     ag_put(U, &b, p + 12, 62), ag_put(U, &b, "a\0b\0", 4);
     seed(K_INDEX, 1 << 3 | 1 << 1, b.p, b.n), seed(K_INDEX, 1 << 3 | 2 << 1, b.p, b.n);
     SEED(K_CONFIG, 0, "[core]\n\tbare = false ; x\n[a \"b c\"]\n\tk = \"v \\\" \\t\" # y\n\tlong = a \\\n  b\n\tflag\n[a]\nn = 12k\n");
+    SEED(K_CONFIG, 0, "[.a]\n\tb = 1\n[ \"x\"]\n\tb = 2\n[.]\n\tc\n");
     SEED(K_CONFIG, 1, "[include]\n\tpath = global\n[a]\n\tb = 1\n\tb = 2\n[includeIf \"gitdir:~/\"]\n\tpath = x\n[remote \"o\"]\n\turl = y\n");
     SEED(K_PATTERNS, 0, "d/e.txt\0*.txt\n!/d/*.txt\n**/e*\n\\#x\nd/\n[a-c[:alpha:]]?\n"), SEED(K_PATTERNS, 3, "a/b/c\0a/**/c text=auto eol=crlf -diff\n[attr]bin -text\n*.x bin export-ignore\n");
     SEED(K_SERVER, 0, "001e# service=git-upload-pack\n0000000eversion 2\n0015agent=git/2.40.0\n0012fetch=shallow\n0000");

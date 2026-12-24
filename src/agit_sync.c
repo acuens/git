@@ -77,12 +77,12 @@ ag_remote *ag_remote_open(agit *g, const char *name, int push) {
         if (url) r->name = ag_strdup(g, name), base = g->work ? g->work : g->dir;
     }
     if (!url) url = name;
+    r->as = ag_url_clean(g, name);
     r->url = rewritten(g, url, push);
     path = file_path(g, r->url);
     if (path) {
         path = base ? ag_abs(g, ag_join(g, base, path)) : ag_abs(g, path);
-        r->local = AG_NEW(g, agit);
-        r->local->rt = g->rt;
+        r->local = ag_repo_other(g);
         if (!ag_repo_try(r->local, path)) {
             if (!r->name && ag_lstat(g, path, &st) == AG_NONE) ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is neither a remote of this repository nor a repository", name);
             ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is not a Git repository", path);
@@ -858,7 +858,7 @@ void ag_cmd_push(agit *g, ag_args *a) {
         }
         if (!x->error && !dry && !gone && (set_up || (ag_get_bool(g, "push.autosetupremote", 0) && a->n_rest < 2)) && x->src && ag_starts(x->src, "refs/heads/") &&
             ag_starts(x->ref, "refs/heads/")) {
-            set_upstream(g, x->src + 11, r->name ? r->name : r->url, x->ref);
+            set_upstream(g, x->src + 11, r->as, x->ref);
             if (!g->rt->json && !g->rt->quiet) ag_out(g, "branch '%s' set up to track '%s'.\n", x->src + 11, t ? ag_short_ref(t) : x->ref);
         }
         if (g->rt->json) {
@@ -924,6 +924,12 @@ static void check_remote_name(agit *g, const char *name) {
     if (!ag_ref_ok(ag_str(g, "refs/remotes/%s/x", name), 0) || *name == '-') ag_fail(g, AGIT_ERR_ARG, "'%s' is not a valid name of a remote", name);
 }
 
+static const char *for_disk(agit *g, const char *url) { /* no password is written, not even one that stands where the user name belongs */
+    const char *s = ag_url_clean(g, url);
+    if (strcmp(s, url)) ag_note(g, "warning: the user name and password in the URL are not written to .git/config");
+    return s;
+}
+
 void ag_cmd_remote(agit *g, ag_args *a) {
     int opt;
     const char *what, *name;
@@ -958,7 +964,7 @@ void ag_cmd_remote(agit *g, ag_args *a) {
         if (a->n_rest != 3) ag_fail(g, AGIT_ERR_ARG, "remote add needs a name and a URL");
         check_remote_name(g, name);
         if (ag_get(g, key)) ag_fail(g, AGIT_ERR_EXISTS, "there is a remote '%s' already", name);
-        ag_cfg_set(g, file, key, a->rest[2], 1, 0);
+        ag_cfg_set(g, file, key, for_disk(g, a->rest[2]), 1, 0);
         ag_cfg_set(g, file, ag_str(g, "remote.%s.fetch", name), ag_str(g, "+refs/heads/*:refs/remotes/%s/*", name), 1, 0);
         if (fetch) ag_fetch_run(g, ag_remote_open(g, name, 0), 0, 0, 0, 0, 0, ag_str(g, "fetch %s", name));
     } else {
@@ -984,7 +990,7 @@ void ag_cmd_remote(agit *g, ag_args *a) {
             return;
         } else if (!strcmp(what, "set-url")) {
             if (a->n_rest != 3) ag_fail(g, AGIT_ERR_ARG, "remote set-url needs a name and a URL");
-            ag_cfg_set(g, file, push ? ag_str(g, "remote.%s.pushurl", name) : key, a->rest[2], 1, 0);
+            ag_cfg_set(g, file, push ? ag_str(g, "remote.%s.pushurl", name) : key, for_disk(g, a->rest[2]), 1, 0);
         } else ag_fail(g, AGIT_ERR_ARG, "remote %s: only add, remove, get-url and set-url are known", what);
     }
     if (g->rt->json) ag_json_all(g, "remote", ",\"name\":%j", name);
@@ -1122,7 +1128,7 @@ void ag_cmd_clone(agit *g, ag_args *a) {
         if (ag_ends(s, ".git")) s[strlen(s) - 4] = 0;
         for (e = s + strlen(s); e > s && !strchr("/\\:", e[-1]); e--) {}
         s = c.bare ? ag_str(g, "%s.git", e) : e;
-        if (!*s || !ag_name_ok(0, s, strlen(s), 1)) ag_fail(g, AGIT_ERR_ARG, "give the clone a directory: '%s' has no usable name", ag_url_clean(g, c.url));
+        if (!*s || !ag_name_ok(g, s, strlen(s), 1)) ag_fail(g, AGIT_ERR_ARG, "give the clone a directory: '%s' has no usable name", ag_url_clean(g, c.url));
     }
     c.root = ag_abs_new(g, s);
     there = ag_lstat(g, c.root, &st) != AG_NONE;

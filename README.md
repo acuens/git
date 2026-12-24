@@ -48,8 +48,9 @@ itself often says 128.
 **Signing in.** Nothing is sent before the server asks. Then it is tried in this order: user and password in the URL;
 a header given with `-c http.extraHeader="Authorization: ..."`; `GIT_USERNAME` and `GIT_PASSWORD`; `GH_TOKEN`, for
 github.com only; `credential.helper`, from your own configuration but not from that of the repository; a question on
-the terminal (not with `--json` or `GIT_TERMINAL_PROMPT=0`). This program stores none of them. A password in the URL
-of `clone` is used and left out of `.git/config`.
+the terminal (not with `--json` or `GIT_TERMINAL_PROMPT=0`). This program stores none of them. User and password in
+the URL of `clone`, `push -u`, `remote add` or `remote set-url` are left out of `.git/config`, and a server that
+redirects to another place gives away none of what was meant for it.
 
 ```sh
 GH_TOKEN=... acuens-git push origin main

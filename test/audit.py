@@ -249,7 +249,7 @@ def limits(root, h):
     check(inv.get("schema") == "acuens-invariants/1" and inv.get("library") == "acuens-git" and inv.get("version") == VERSION, "source: invariants.json: head")
     for k, v in names.items():
         check(inv.get(k.lower()) == int(v), "source: invariants.json: %s is %r, the header says %s" % (k.lower(), inv.get(k.lower()), v))
-    check(len(names) == 12 and inv["max_untrusted_alloc_bytes"] == int(names["MAX_OBJECT_BYTES"]) + 1, "source: invariants.json: the limits %s" % sorted(names))
+    check(len(names) == 13 and inv["max_untrusted_alloc_bytes"] == int(names["MAX_OBJECT_BYTES"]) + 1, "source: invariants.json: the limits %s" % sorted(names))
     for k in ("thread_safety", "allow_aliasing", "fail_closed_on_corrupt_header", "notes"):
         check(k in inv, "source: invariants.json lacks %s" % k)
     check(text.count(b"\n") <= 80, "source: invariants.json has more than 80 lines")
@@ -336,9 +336,12 @@ def audit_source(root):
 # ---------------------------------------------------------------- deps.lock
 
 DEPS = {
-    "pack": {"version": "1.0.0", "commit": "286da3530c886a8f06838ea5dcfea63d289cc6a0"},
-    "tls": {"version": "1.0.0", "commit": "4703543c60e9045826b4ae5fce5a4a6f2448952c"},
-    "net": {"version": "1.0.0", "commit": "0f456d03d73ba45c35599a2ef252ecb901f6d9e6"},
+    "pack": {"version": "1.0.0", "commit": "286da3530c886a8f06838ea5dcfea63d289cc6a0",
+             "tarball_sha256": "f3772c4f066b89d1e1ef0f9e6a3ffbd2dbce04d54d67ea3573d857bdbedab6e7"},
+    "tls": {"version": "1.0.0", "commit": "4703543c60e9045826b4ae5fce5a4a6f2448952c",
+            "tarball_sha256": "b91c75587d39bf8906a73fc1c637522b3c346f37b605447c00f094498ad5c073"},
+    "net": {"version": "1.0.0", "commit": "6df2c134f443291b0321beafab18f96009b432e2",
+            "tarball_sha256": "e00170bf045d9b86302a08002ec494079d0d21c671daf1ce68f15acc4a186803"},
 }
 
 
@@ -365,14 +368,12 @@ def audit_deps(root):
         want = dict(want, repo="acuens/" + name, tag=tag, url="https://github.com/acuens/%s/releases/download/%s/acuens-%s-%s-source.tar.gz" % (name, tag, name, tag))
         for k, v in want.items():
             check(d.get(k) == v, "deps: %s: %s is %r, want %r" % (name, k, d.get(k), v))
-        ball = d.get("tarball_sha256", "")
-        check(ball == "pending" or re.match(r"^[0-9a-f]{64}$", ball), "deps: %s: tarball_sha256 is neither a SHA-256 nor pending" % name)
         cache, same = os.path.join(root, "build", "_deps", "acuens-%s-%s" % (name, tag)), 0
         if os.path.isdir(cache):
             for f, sha in d["file"].items():
                 p = os.path.join(cache, f)
                 same += check(os.path.isfile(p) and hashlib.sha256(read(p)).hexdigest() == sha, "deps: %s in the cache of %s is not what deps.lock says" % (f, name))
-        notes.append("acuens/%s %s (commit %s, tarball %s, %d files%s)" % (name, tag, want["commit"][:12], ball[:12], len(d["file"]), ", the cache matches" if same and same == len(d["file"]) else ", no cache"))
+        notes.append("acuens/%s %s (commit %s, tarball %s, %d files%s)" % (name, tag, want["commit"][:12], want["tarball_sha256"][:12], len(d["file"]), ", the cache matches" if same and same == len(d["file"]) else ", no cache"))
     if not FAILS:
         print("audit deps: deps.lock pins %s" % "; ".join(notes))
 
@@ -413,6 +414,8 @@ def audit_workflows(d):
             act, _, ref = use.partition("@")
             check(act in PINS and ref == PINS[act], "workflows: %s uses %s, not pinned to the agreed commit" % (name, use))
         check("ubuntu-24.04" in t and "windows-latest" in t and "macos-" in t, "workflows: %s: its runners" % name)
+        check(re.search(r"\n      macos:\n        description: .*\n        type: boolean\n        default: false\n", t) and "if: ${{ inputs.macos }}" in t and "continue-on-error: true" in t,
+              "workflows: %s: macOS only when asked for, and it blocks nothing" % name)
         check("retention-days: 1" in t and "persist-credentials: false" in t, "workflows: %s artifact retention / credentials" % name)
         check(not re.search(r"(?i)pwsh|power" + r"shell|\.ps1\b|shell: cmd", t), "workflows: %s uses another shell than bash" % name)
         check(re.search(r"^defaults:\n  run:\n    shell: bash$", t, re.M) or len(re.findall(r"^\s+(?:- )?run:", t, re.M)) == len(re.findall(r"^\s+shell: bash$", t, re.M)), "workflows: %s has a step without shell: bash" % name)

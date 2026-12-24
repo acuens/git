@@ -36,9 +36,11 @@ acuens-git -c "http.extraHeader=Authorization: Basic $BASE64" push origin main  
 The order: user and password in the URL, a header with `Authorization`, `GIT_USERNAME` and `GIT_PASSWORD`, `GH_TOKEN`,
 `credential.helper` (of the system's or the user's configuration, never of the repository's; on Windows it needs
 `sh.exe` on the `PATH`), the terminal. With `--json` nobody is asked, the command fails with -13; elsewhere in scripts
-set `GIT_TERMINAL_PROMPT=0`. `clone` leaves the password of a URL out of `.git/config`; `remote add` and `set-url`
-write the URL as it is given, so give them one without a password. A redirect to another host takes no credentials
-along, and one from https to http is refused.
+set `GIT_TERMINAL_PROMPT=0`. `clone`, `push -u`, `remote add` and `remote set-url` leave the user name and the
+password of a URL out of `.git/config`; only `config` writes what it is told. After a redirect to another host, port
+or scheme nothing goes along that was meant for the first one: not the password of the URL, not `GIT_PASSWORD`, no
+header and no helper that is set for the first URL (`credential.<url>.helper`); a helper that is set for the new one,
+or for all, is asked about the new one. A redirect from https to http is refused.
 
 Certificates are always checked and TLS is 1.3; `http.sslVerify=false` and `GIT_SSL_NO_VERIFY` do nothing. For a
 private authority set `SSL_CERT_FILE`, `GIT_SSL_CAINFO` or `http.sslCAInfo`. Proxies: `http.proxy`, `HTTPS_PROXY`,
@@ -59,7 +61,8 @@ error. On a failure `ok` is false and there is `"error":{"code":-8,"name":"not f
 | -13 credentials | -14 the server refused | -15 interrupted | |
 
 In the lists below `?` marks a member that can be missing, `|null` one that can be null. ID is 40 hexadecimal digits,
-PERSON `{name, email, date}` with a date like `2026-01-31T12:00:00+01:00`. Bytes that are not UTF-8 become U+FFFD.
+PERSON `{name, email, date}` with a date like `2026-01-31T12:00:00+01:00`, name and email empty when the object has
+none. Bytes that are not UTF-8 become U+FFFD.
 
 | Command | Members |
 | --- | --- |
@@ -106,6 +109,11 @@ PERSON `{name, email, date}` with a date like `2026-01-31T12:00:00+01:00`. Bytes
 - `status --porcelain` is version 1. Submodules are shown as entries, never fetched or updated.
 - Remotes are `http://`, `https://`, `file://` and paths. No SSH: use the https URL.
 - An empty word is no path: `rm -r ""` fails, as with git.
+- `mv` does not go through a symbolic link or a junction, not with `-f` either. `archive --prefix` is a relative path
+  that is good on every system: no `..`, backslash, drive or `.git`.
+- Outside of `refs/` a ref is `HEAD` or a name like `ORIG_HEAD`. A ref whose file is damaged is not deleted. Tags of
+  tags are followed 64 deep.
+- `config` writes a value that ends in a vertical tab or a form feed in quotes.
 - `gc` packs everything that is in use and removes what has been out of use for two weeks (`--prune=now`: at once,
   when nobody else is writing).
 

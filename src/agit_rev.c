@@ -12,8 +12,7 @@ int ag_dwim(agit *g, const char *name, agit_oid *id, char **full) {
     if (!strcmp(name, "@")) name = "HEAD";
     AG_EACH(rule, rules) {
         char *s = ag_str(g, rule, name);
-        if (rule == rules && !ag_starts(s, "refs/") && strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != strlen(s)) continue; /* not .git/config */
-        if (ag_ref_ok(s, 1) && ag_ref(g, s, id, 0)) {
+        if (ag_ref_place(s) && ag_ref(g, s, id, 0)) {
             if (full) *full = s;
             return 1;
         }
@@ -233,14 +232,7 @@ int ag_rev(agit *g, const char *spec, agit_oid *id) {
             }
             type = ag_type_of(s + 2, (size_t)(e - s - 2));
             if (e == s + 2) { /* ^{}: whatever the tags lead to */
-                uint64_t size;
-                while (ag_header(g, id, &size) == AGIT_TAG) {
-                    ag_tag t;
-                    ag_get_obj(g, id, AGIT_TAG, &o);
-                    ag_tag_parse(g, &o, &t);
-                    *id = t.id;
-                    ag_free(o.p);
-                }
+                ag_peel(g, id, 0, id);
             } else if (e - s == 8 && !memcmp(s + 2, "object", 6)) {
                 uint64_t size;
                 if (!ag_header(g, id, &size)) return 0;
@@ -261,6 +253,7 @@ int ag_rev(agit *g, const char *spec, agit_oid *id) {
         }
         for (; *s == '~' && k; k--) {
             const ag_cm *m = ag_cm_get(g, id);
+            ag_tick(g);
             if (!ag_cm_parse(g, (ag_cm *)m) || !m->n_parents) return 0;
             *id = m->parents[0]->id;
         }
@@ -541,17 +534,11 @@ void ag_reach(agit *g, const agit_oid *want, size_t n_want, const agit_oid *have
         agit_oid id = i < n_want ? want[i] : have[i - n_want];
         const uint32_t f = i < n_want ? AG_F_WANT : AG_F_HAVE;
         uint64_t size;
-        int type = ag_header(g, &id, &size);
-        while (type == AGIT_TAG) {
-            ag_obj o;
-            ag_tag t;
+        int type, steps = 0;
+        while ((type = ag_header(g, &id, &size)) == AGIT_TAG) {
             if (f == AG_F_WANT) ag_want_add(g, out, &id, 0);
             else if (!*ag_map_at(g, &out->seen, &id, 1)) *ag_map_at(g, &out->seen, &id, 1) = SKIPPED;
-            ag_get_obj(g, &id, AGIT_TAG, &o);
-            ag_tag_parse(g, &o, &t);
-            id = t.id;
-            ag_free(o.p);
-            type = ag_header(g, &id, &size);
+            ag_untag(g, &id, &steps);
         }
         if (!type && f == AG_F_WANT) ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", &id);
         if (type == AGIT_COMMIT) {

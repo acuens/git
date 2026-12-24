@@ -101,6 +101,21 @@ static char *decoded(agit *g, const char *s, size_t n) {
     return out;
 }
 
+/* where the requests go, and who may be asked for a password: only what the user has set for this very place */
+static void settle(agit *g, ag_http *h, const anet_url *u) {
+    const setting *s;
+    int i;
+    h->scheme = ag_strdup(g, u->scheme), h->path = ag_strdup(g, u->path);
+    h->host = u->has_port ? ag_str(g, u->host_ipv6 ? "[%s]:%u" : "%s:%u", u->host, (unsigned)u->port) : ag_strdup(g, u->host);
+    s = settings(g, h, u, "credential.", ".helper", AG_SAFE); /* a program: never one that the repository itself names */
+    h->helpers = AG_ARR(g, char *, (size_t)s->n + 1), h->n_helpers = 0;
+    for (i = 0; i < s->n; i++) h->helpers[h->n_helpers++] = ag_strdup(g, s->v[i]);
+    if (!h->user) {
+        s = settings(g, h, u, "credential.", ".username", AG_ANY);
+        if (s->n) h->user = ag_strdup(g, s->v[s->n - 1]);
+    }
+}
+
 ag_http *ag_http_open(agit *g, const char *url) {
     ag_http *h = (ag_http *)ag_zalloc_drop(g, sizeof *h, http_drop);
     anet_url *u = AG_NEW(g, anet_url);
@@ -114,14 +129,13 @@ ag_http *ag_http_open(agit *g, const char *url) {
     if (!parse_url(g, url, u)) ag_fail(g, AGIT_ERR_ARG, "'%s' is not a URL that can be used", ag_url_clean(g, url));
     h->base = ag_url_clean(g, url);
     while (ag_ends(h->base, "/")) h->base[strlen(h->base) - 1] = 0;
-    h->scheme = ag_strdup(g, u->scheme), h->path = ag_strdup(g, u->path);
-    h->host = u->has_port ? ag_str(g, u->host_ipv6 ? "[%s]:%u" : "%s:%u", u->host, (unsigned)u->port) : ag_strdup(g, u->host);
     if (*u->userinfo) {
         colon = strchr(u->userinfo, ':');
         h->user = decoded(g, u->userinfo, colon ? (size_t)(colon - u->userinfo) : strlen(u->userinfo));
         if (colon) h->pass = decoded(g, colon + 1, strlen(colon + 1));
         wipe(u->userinfo);
     }
+    settle(g, h, u);
     s = settings(g, h, u, "http.", ".extraheader", AG_ANY);
     for (i = 0; i < s->n; i++) {
         if (!strchr(s->v[i], ':') || strpbrk(s->v[i], "\r\n")) ag_fail(g, AGIT_ERR_ARG, "http.extraHeader is not of the form 'Name: value'");
@@ -129,13 +143,6 @@ ag_http *ag_http_open(agit *g, const char *url) {
         ag_put(g, &extra, s->v[i], strlen(s->v[i]) + 1);
     }
     h->extra = extra.p, h->extra_n = extra.n;
-    s = settings(g, h, u, "credential.", ".helper", AG_SAFE); /* a program: never one that the repository itself names */
-    h->helpers = AG_ARR(g, char *, (size_t)s->n + 1);
-    for (i = 0; i < s->n; i++) h->helpers[h->n_helpers++] = ag_strdup(g, s->v[i]);
-    if (!h->user) {
-        s = settings(g, h, u, "credential.", ".username", AG_ANY);
-        if (s->n) h->user = ag_strdup(g, s->v[s->n - 1]);
-    }
     if (!ag_get_bool(g, "http.sslverify", 1)) ag_note(g, "warning: http.sslVerify=false is ignored: certificates are always checked; http.sslCAInfo adds one");
     file = ag_getenv(g, "GIT_SSL_CAINFO");
     if (!file && (ca = ag_get(g, "http.sslcainfo")) != 0) file = ag_expand(g, ca);
@@ -328,21 +335,23 @@ AG_NORETURN static void no_answer(agit *g, ag_http *h, int rc) {
 
 /* The repository lives somewhere else: the URL there. Every step is looked at before anything is sent to it */
 static const char *moved(agit *g, ag_http *h, const char *url) {
-    const char *to = anet_resp_header(&h->resp, "location"), *end, *host;
-    char *full = (char *)ag_alloc(g, URL_MAX);
+    const char *to = anet_resp_header(&h->resp, "location"), *end, *host = h->host, *scheme = h->scheme;
+    char *full = (char *)ag_alloc(g, URL_MAX), *user = h->user;
     anet_url *u = AG_NEW(g, anet_url);
     if (!to || anet_url_resolve(full, URL_MAX, url, to) != ANET_OK) full = ag_strdup(g, to ? to : "");
     end = strstr(full, "/info/refs?service=");
     if (!end || !parse_url(g, full, u) || (!strcmp(h->scheme, "https") && strcmp(u->scheme, "https")))
         ag_fail(g, AGIT_ERR_SECURITY, "%s sends us to '%s', which is not followed", h->base, ag_url_clean(g, full));
-    host = u->has_port ? ag_str(g, u->host_ipv6 ? "[%s]:%u" : "%s:%u", u->host, (unsigned)u->port) : ag_strdup(g, u->host);
-    if (strcmp(host, h->host) || strcmp(h->scheme, u->scheme)) { /* another host gets neither the first one's password nor its headers */
-        wipe(h->basic), wipe(h->pass);
-        h->basic = h->pass = h->user = 0, h->source = 1;
-        h->extra = 0, h->extra_n = 0, h->extra_auth = 0;
-    }
     h->base = ag_url_clean(g, ag_strndup(g, full, (size_t)(end - full)));
-    h->host = ag_strdup(g, host), h->scheme = ag_strdup(g, u->scheme), h->path = ag_strdup(g, u->path);
+    if (!parse_url(g, h->base, u)) ag_fail(g, AGIT_ERR_SECURITY, "'%s' is not a URL that can be used", h->base);
+    h->user = 0;
+    settle(g, h, u);
+    if (strcmp(host, h->host) || strcmp(scheme, h->scheme)) { /* another place gets nothing that was meant for the first one */
+        wipe(h->basic), wipe(h->pass);
+        h->basic = h->pass = 0, h->from_helper = h->asked = 0;
+        h->extra = 0, h->extra_n = 0, h->extra_auth = 0;
+        h->source = 2; /* not the password of the URL, and not GIT_PASSWORD, which names no host */
+    } else if (user) h->user = user;
     ag_note(g, "warning: redirected to %s", h->base);
     to = ag_str(g, "%s%s", h->base, end);
     ag_free(u), ag_free(full);

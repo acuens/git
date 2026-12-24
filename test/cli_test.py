@@ -10,6 +10,8 @@
     locks     a lock of somebody else, a full disk, a reader that goes away
     evil      servers that lie: names of refs, trees that point out of the directory, packs that are bombs,
               cut or incomplete, redirects, terminal escapes, a server that never answers and ^C
+    audit     what two audits of 1.0.0 have found, with their numbers: mv through a link, passwords that went to another
+              server or into .git/config; the rest of them is in test_git.c
     tls       certificates made here: unknown, expired, for another name, TLS 1.2, and one that is right
     nonet     with --nonet: the program without network support
     twins     with --cli2 (another compiler): the same commands, the same bytes
@@ -474,6 +476,10 @@ class Evil(http.server.BaseHTTPRequestHandler):
         self.seen.append((self.path, dict(self.headers)))
         if "user" in self.how and self.headers.get("Authorization") != "Basic " + base64.b64encode(self.how["user"]).decode():
             return self.reply(b"", "text/plain", 401, [("WWW-Authenticate", 'Basic realm="x"')])
+        if "moved" in self.how and self.path.startswith(self.how["moved"][0]):
+            return self.reply(b"", "text/plain", 302, [("Location", self.how["moved"][1] + self.path[len(self.how["moved"][0]):])])
+        if "service=git-receive-pack" in self.path:
+            return self.reply(line("# service=git-receive-pack\n") + b"0000" + line(b"0" * 40 + b" capabilities^{}\0report-status agent=evil\n") + b"0000", "application/x-git-receive-pack-advertisement")
         if "redirect" in self.how:
             return self.reply(b"", "text/plain", 302, [("Location", self.how["redirect"].replace("PATH", self.path))])
         self.reply(line("# service=git-upload-pack\n") + b"0000" + (line(self.how["error"]) if "error" in self.how else line("version 2\n") + line("agent=evil\n") + line("ls-refs=unborn\n") + line("fetch=shallow\n") + b"0000"), "application/x-git-upload-pack-advertisement")
@@ -481,6 +487,8 @@ class Evil(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.seen.append((self.path, dict(self.headers)))
+        if self.path.endswith("/git-receive-pack"):
+            return self.reply(line("unpack ok\n") + b"".join(line(b"ok " + x + b"\n") for x in re.findall(rb"[0-9a-f]{40} [0-9a-f]{40} (refs/[^\0\n]+)", body)) + b"0000", "application/x-git-receive-pack-result")
         if b"command=ls-refs" in body:
             return self.reply(b"".join(line(i.hex().encode() + b" " + n + b"\n") for n, i in self.refs) + self.how.get("more", b"") + b"0000")
         out = line("packfile\n") + b"".join(line(b"\2" + x) for x in self.how.get("progress", []))
@@ -892,7 +900,80 @@ def part_twins():
     check(not differ, "the two programs wrote other files: %r" % differ[:9])
 
 
-PARTS = ["options", "words", "mixed", "json", "locks", "evil", "tls", "nonet", "twins"]
+def link(target, path):
+    """a link to a directory; on Windows a junction, which every user may make"""
+    if WIN:
+        import _winapi
+        _winapi.CreateJunction(target, path)
+    else:
+        os.symlink(target, path)
+
+
+def part_audit():
+    top = area("audit")
+    # A-P0-2: a file that is moved "into" a link to a directory lands outside, on top of what is there
+    r, out = small(top, "mv"), os.path.join(top, "outside")
+    write(out, "target", "theirs\n"), write(out, "d/x", "theirs\n")
+    link(out, os.path.join(r, "way")), link(os.path.join(r, ".git"), os.path.join(r, "inside")), link(os.path.join(r, "d"), os.path.join(r, "near"))
+    listed, before = run(r, "ls-files", "-s").out, everything(top)
+    for args in (["a.txt", "way/target"], ["a.txt", "way/new"], ["a.txt", "way/d/x"], ["a.txt", "way"], ["a.txt", "way/"], ["d", "way/d2"], ["a.txt", "inside/config"], ["a.txt", "inside/new"], ["a.txt", "near/b"], ["near/b", "b"], ["way/target", "stolen"], ["a.txt", "d/b", "way"], ["way/target", "way/other"]):
+        for more in ([], ["-f"], ["-n"], ["--json"]):
+            if more == ["-f"] and args == ["a.txt", "way"] and not WIN:
+                continue  # below: it takes the place of the link
+            x = run(r, "mv", *(more + args))
+            check(x.rc == 1 and everything(top) == before and run(r, "ls-files", "-s").out == listed, "A-P0-2: mv %s: %r" % (" ".join(more + args), x))
+    want(run(r, "mv", "a.txt", "d/a.txt"), 0, None, None, "A-P0-2: a real directory"), check(read(r, "d/a.txt") == b"one\n2\n" and read(out, "target") == b"theirs\n", "A-P0-2: mv does what it should")
+    if not WIN:
+        link(out, os.path.join(r, "spot")), want(run(r, "mv", "-f", "d/a.txt", "spot"), 0, None, None, "A-P0-2: in place of a link")
+        check(not os.path.islink(os.path.join(r, "spot")) and read(r, "spot") == b"one\n2\n" and sorted(os.listdir(out)) == ["d", "target"] and read(out, "target") == b"theirs\n", "A-P0-2: mv -f replaces the link, not what it leads to")
+    for name in ("way", "inside", "near"):  # not what they lead to
+        (os.rmdir if WIN else os.unlink)(os.path.join(r, name))
+
+    # B-P0-04: a redirect to another place, which then asks for a password
+    good = history([("100644", "a.txt", b"a\n")])
+    secret, other = b"Top-Secret", b"Not-For-You"
+    there, seen, far = server(*good, user=b"nobody:knows")
+    here, _, url = server(*good, moved=("/old/", far[:-5]))
+    asked = os.path.join(top, "asked")
+    helper = "!echo asked-$1 >> '%s'; cat >> '%s'; echo username=me; echo password=%s; :" % (asked.replace(os.sep, "/"), asked.replace(os.sep, "/"), other.decode())
+    site, old = url[:-6], url[:-5] + "old/r.git"
+    basic = "Authorization: Basic " + base64.b64encode(b"me:" + secret).decode()
+    for what, args, env, u in (("GIT_PASSWORD", [], {"GIT_USERNAME": "me", "GIT_PASSWORD": secret.decode()}, old), ("the password of the URL", [], {}, old.replace("//", "//me:%s@" % secret.decode())), ("GIT_PASSWORD, a user in the URL", [], {"GIT_PASSWORD": secret.decode()}, old.replace("//", "//me@")),
+                               ("a helper for the first place", ["-c", "credential.%s.helper=%s" % (site, helper)], {}, old), ("a helper for the first URL", ["-c", "credential.%s.helper=%s" % (old, helper)], {}, old),
+                               ("a header for the first place", ["-c", "http.%s.extraHeader=%s" % (site, basic)], {}, old), ("GH_TOKEN", [], {"GH_TOKEN": secret.decode()}, old)):
+        for args2 in (["ls-remote", u], ["clone", u, "got"]):
+            del seen.seen[:]
+            x = run(top, *(args + args2), env=env, timeout=60)
+            sent = " ".join(str(h) for _, h in seen.seen)
+            check(x.rc == 1 and seen.seen and "Authorization" not in sent and "Basic" not in sent, "B-P0-04: %s was sent to another place: %r, %s" % (what, x, sent))
+            check(not os.path.exists(asked) and not os.path.exists(os.path.join(top, "got")) and secret not in x.out + x.err, "B-P0-04: %s: %r" % (what, x))
+    # ... but one that the user has named for the second place is asked, and about that place
+    seen.how["user"] = b"me:" + other
+    want(run(top, "-c", "credential.%s.helper=%s" % (far[:-6], helper), "ls-remote", old, env={"GIT_USERNAME": "me", "GIT_PASSWORD": secret.decode()}), 0, rb"refs/heads/main", rb"^warning: redirected to [^\n]*\n$", "B-P0-04: a helper for the second place")
+    check(b"host=" + far[7:-6].encode() + b"\n" in read(top, "asked") and b"path" not in read(top, "asked") and base64.b64encode(b"me:" + secret).decode() not in str(seen.seen), "B-P0-04: what the helper is asked: %r" % read(top, "asked"))
+    here.shutdown(), there.shutdown()
+    # ... and at the same place the password goes on being good
+    here, cls, url = server(*good, user=b"me:" + secret, moved=("/old/", "/"))
+    want(run(top, "ls-remote", url[:-5] + "old/r.git", env={"GIT_USERNAME": "me", "GIT_PASSWORD": secret.decode()}), 0, rb"refs/heads/main", rb"^warning: redirected to [^\n]*\n$", "B-P0-04: a redirect within one place"), here.shutdown()
+
+    # B-P1-01: no password in .git/config, whatever has put the URL there
+    r = small(top, "disk")
+    s, cls, url = server(*good)
+    full, token = url.replace("//", "//me:%s@" % secret.decode()), url.replace("//", "//%s@" % secret.decode())
+    for args in (["push", "-u", full, "main"], ["--json", "push", "-u", full, "main"], ["push", "-u", token, "main"], ["-c", "url.%s.pushInsteadOf=short:" % full[:-5], "push", "-u", "short:r.git", "main"], ["-c", "url.%s.insteadOf=short:" % full[:-5], "push", "-u", "short:r.git", "main"],
+                 ["remote", "add", "one", full], ["--json", "remote", "add", "two", token], ["remote", "set-url", "one", full], ["--json", "remote", "set-url", "one", token], ["remote", "set-url", "--push", "two", full], ["fetch", full], ["fetch", "one"], ["push", "two", "main"]):
+        x = run(r, *args)
+        check(x.rc == 0 and secret not in x.out + x.err and (args[0] != "--json" or not x.err), "B-P1-01: %s: %r" % (args, x))
+        check(not [f for f, data in everything(r).items() if secret in data], "B-P1-01: %s: the password is in %r" % (args, [f for f, data in everything(r).items() if secret in data]))
+        x = js(r, "config", "--list")
+        check(secret.decode() not in json.dumps(x), "B-P1-01: %s: config --list --json: %r" % (args, x))
+        if "push" in args[:4] and "-u" in args:
+            want(run(r, "config", "branch.main.remote"), 0, b"^" + re.escape("short:r.git" if "short:r.git" in args else url).encode() + b"\n$", b"", "B-P1-01: the upstream")
+    want(run(r, "remote", "-v"), 0, re.escape(url).encode(), b"", "B-P1-01: the URL without it"), check(run(r, "remote", "get-url", "--push", "two").out == url.encode() + b"\n", "B-P1-01: --push")
+    s.shutdown()
+
+
+PARTS = ["options", "words", "mixed", "json", "locks", "evil", "audit", "tls", "nonet", "twins"]
 
 
 def main():

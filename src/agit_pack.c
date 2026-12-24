@@ -431,17 +431,23 @@ void ag_pack_read(agit *g, ag_pack *pk, uint64_t off, ag_obj *o) {
 
 int ag_pack_header(agit *g, ag_pack *pk, uint64_t off, uint64_t *size) {
     entry e;
-    int depth = 0;
+    int depth = 0, rc;
     entry_at(g, pk, off, &e, 1);
     *size = e.size;
     if (e.base) { /* the size of what a delta makes is at its start */
-        uint8_t in[256], head[24];
-        const uint8_t *p = head;
-        size_t n = peek(g, pk, e.data, in, sizeof in), used, made;
+        uint8_t head[24];
+        const uint8_t *p = head, *in;
+        const size_t want = AG_MIN(sizeof head, (size_t)e.size);
+        size_t n, used, made, got = 0;
         uint64_t base;
-        if (apack_zdec_run(decoder(g, e.size + 1), in, n, &used, head, AG_MIN(sizeof head, (size_t)e.size), &made, 0) < 0 || !delta_size(&p, head + made, &base) ||
-            !delta_size(&p, head + made, size))
-            bad(g, pk, "a delta is damaged");
+        apack_zdec *z = decoder(g, e.size + 1);
+        do { /* there may be blocks in front that hold nothing */
+            in = piece(g, pk, e.data, &n);
+            rc = apack_zdec_run(z, in, n, &used, head + got, want - got, &made, 0);
+            e.data += used, got += made;
+        } while (rc == APACK_OK && got < want && used + made);
+        if (rc < 0 || !delta_size(&p, head + got, &base) || !delta_size(&p, head + got, size)) bad(g, pk, "a delta is damaged");
+        if (*size > AGIT_MAX_OBJECT_BYTES) ag_fail(g, AGIT_ERR_LIMIT, "an object of %L bytes in '%s.pack' is over the limit", *size, pk->path);
     }
     while (e.base) {
         if (depth++ == AGIT_MAX_DELTA_DEPTH) ag_fail(g, AGIT_ERR_LIMIT, "more than %u deltas on each other in '%s.pack'", (unsigned)AGIT_MAX_DELTA_DEPTH, pk->path);
@@ -740,7 +746,7 @@ static void write_index(agit *g, const ag_pack *pk, const char *to, const agit_o
     uint32_t i, k = 0, n64 = 0;
     size_t len;
     agit_oid own;
-    char *dir = ag_strndup(g, to, (size_t)(strrchr(to, '/') - to));
+    char *dir = ag_dir_of(g, to);
     ag_file *f = ag_temp(g, dir, "tmp_idx_");
     for (i = 0; i < n; i++) s[i] = &pk->raw[i];
     if (n) qsort(s, n, sizeof *s, cmp_raw);
@@ -884,11 +890,7 @@ uint32_t ag_ipack_end(agit *g, ag_ipack *ip, agit_oid *name, int connected) {
     code = ag_try(g, end_pack, &e, 1);
     if (code) {
         size_t i;
-        if (g->odb->cached) /* what the failed pack has left there */
-            for (i = 0; i < AG_COUNT(g->odb->cache); i++) {
-                ag_free(g->odb->cache[i].p);
-                g->odb->cache[i].p = 0;
-            }
+        for (i = 0; i < AG_COUNT(g->odb->cache); i++) ag_free(g->odb->cache[i].p), g->odb->cache[i].p = 0; /* what the failed pack has left there */
         g->odb->cached = 0;
         ag_rethrow(g, code);
     }

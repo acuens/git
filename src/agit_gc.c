@@ -105,7 +105,7 @@ static const char *person(const char *s, const char *end) { /* "Name <mail> 1700
 
 static void line_of(agit *g, const char *p, const char *end, const char *word) {
     const char *why;
-    while (p < end && *p != '\n' && strncmp(p, word, strlen(word))) {
+    while (p < end && *p != '\n' && !ag_starts(p, word)) {
         const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
         p = nl ? nl + 1 : end;
     }
@@ -119,6 +119,7 @@ static void look(agit *g, check *k, const agit_oid *id, const ag_obj *o) {
     k->objects++;
     if (o->type == AGIT_TREE) {
         ag_tree t;
+        ag_tree_check(g, o);
         ag_tree_init(&t, o);
         while (ag_tree_next(g, &t)) {
             if (ag_oid_zero(&t.id)) ag_fail(g, AGIT_ERR_CORRUPT, "the entry %s is all zeros", ag_quoted(g, ag_strndup(g, t.name, t.len)));
@@ -372,6 +373,10 @@ static void clean(agit *g, cleaning *c) {
     for (i = k = 0; i < start.n; i++) /* old logs may name what is long gone */
         if (ag_has(g, &start.a[i])) start.a[k++] = start.a[i];
     ag_reach(g, start.a, k, 0, 0, 0, &all, 0, 0);
+    for (pk = g->odb->packs; pk; pk = pk->next) { /* one that has not been read looks empty, and would go with all that is in it */
+        ag_pack_load(g, pk);
+        if (!pk->idx_n) ag_fail(g, AGIT_ERR_CONFLICT, "the pack '%s' has gone: nothing is removed", pk->path);
+    }
     for (i = 0; i < all.n; i++) { /* what an alternate or a pack with .keep has stays there */
         char *path = 0;
         if (!in_kept_pack(g, &all.a[i].id)) {

@@ -228,7 +228,7 @@ static char *read_in_tree(agit *g, const ag_ignore *ig, const char *dir, const c
 /* the files of all directories above path, the nearest first */
 static rules *chain(agit *g, ag_ignore *ig, rules *r, const char *path, const char *name, int attrs) {
     size_t at;
-    while (r && strncmp(path, r->base, strlen(r->base))) r = r->up;
+    while (r && !ag_starts(path, r->base)) r = r->up;
     if (!r) r = parse(g, read_in_tree(g, ig, "", name, attrs), "", attrs);
     for (at = strlen(r->base);;) {
         const char *s = strchr(path + at, '/');

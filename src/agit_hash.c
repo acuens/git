@@ -80,18 +80,17 @@ void agit_sha1(const void *p, size_t n, agit_oid *out) {
 
 void ag_hash(int type, const void *p, size_t n, agit_oid *out) {
     agit_sha1_state s;
-    char head[32];
-    size_t k = strlen(ag_type_name(type)), d = 0;
-    char digits[24];
+    char head[32], *end = head + sizeof head, *h = end; /* "blob 123" and the NUL, from behind */
+    const char *name = ag_type_name(type);
+    size_t k = strlen(name);
     uint64_t v = n;
-    memcpy(head, ag_type_name(type), k);
-    head[k++] = ' ';
-    do digits[d++] = (char)('0' + v % 10);
+    *--h = 0;
+    do *--h = (char)('0' + v % 10);
     while (v /= 10);
-    while (d) head[k++] = digits[--d];
-    head[k++] = 0;
+    *--h = ' ';
+    while (k) *--h = name[--k];
     agit_sha1_init(&s);
-    agit_sha1_update(&s, head, k);
+    agit_sha1_update(&s, h, (size_t)(end - h));
     agit_sha1_update(&s, p, n);
     agit_sha1_final(&s, out);
 }

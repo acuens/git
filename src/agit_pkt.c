@@ -94,7 +94,7 @@ void ag_ref_found(agit *g, ag_remote *r, const char *name, size_t n, const agit_
     x->name = s, x->id = *id;
     if (sym_n) {
         x->sym = ag_strndup(g, sym, sym_n);
-        if (!ag_ref_ok(x->sym, 0)) ag_fail(g, AGIT_ERR_SECURITY, "the server has a ref with the forbidden name '%s'", ag_safe(g, sym, sym_n));
+        if (strlen(x->sym) != sym_n || !ag_ref_ok(x->sym, 0)) ag_fail(g, AGIT_ERR_SECURITY, "the server has a ref with the forbidden name '%s'", ag_safe(g, sym, sym_n));
     }
 }
 
@@ -330,7 +330,7 @@ void ag_push_report(agit *g, const char *p, size_t n, int sideband, ag_pushed *q
     ag_buf inner = {0}, line = {0};
     const char *l;
     size_t len, used, i;
-    int kind, unpacked = 0;
+    int kind = 0, unpacked = 0;
     uint8_t *told = (uint8_t *)ag_zalloc(g, nq + 1);
     if (sideband) {
         while (n && (kind = ag_pkt(g, p, n, &l, &len, &used)) > AG_PKT_FLUSH) {
@@ -339,8 +339,9 @@ void ag_push_report(agit *g, const char *p, size_t n, int sideband, ag_pushed *q
             if (*l == 1) ag_put(g, &inner, l + 1, len - 1);
             else if (*l == 2) ag_progress(g, &line, l + 1, len - 1);
             else if (*l == 3) refused(g, l + 1, len - 1);
-            else ag_fail(g, AGIT_ERR_CORRUPT, "the server's answer to the push is damaged");
+            else goto wrong;
         }
+        if (kind < 0) goto wrong;
         p = ag_cstr(g, &inner), n = inner.n;
     }
     while (n && (kind = ag_pkt(g, p, n, &l, &len, &used)) == AG_PKT_DATA) {
@@ -359,9 +360,13 @@ void ag_push_report(agit *g, const char *p, size_t n, int sideband, ag_pushed *q
             told[i] = 1;
             if (*l == 'n') q[i].error = sp ? ag_safe(g, sp + 1, len - 3 - k - 1) : ag_strdup(g, "refused");
         } else if (begins(l, len, "ERR ")) refused(g, l + 4, len - 4);
-        else if (!begins(l, len, "option ")) ag_fail(g, AGIT_ERR_CORRUPT, "the server's answer to the push is damaged");
+        else if (!begins(l, len, "option ")) goto wrong;
     }
+    if (kind < 0) goto wrong; /* it ends inside a packet */
     if (!unpacked) ag_fail(g, AGIT_ERR_REMOTE, "the server did not say whether it took the push");
     for (i = 0; i < nq; i++)
         if (!told[i] && !q[i].error && !q[i].skip) q[i].error = ag_strdup(g, "the server said nothing about it");
+    return;
+wrong:
+    ag_fail(g, AGIT_ERR_CORRUPT, "the server's answer to the push is damaged");
 }

@@ -37,6 +37,7 @@ extern "C" {
 #define AGIT_MAX_INDEX_ENTRIES 1048576
 #define AGIT_MAX_REFS 262144
 #define AGIT_MAX_SYMREF_DEPTH 16
+#define AGIT_MAX_TAG_DEPTH 64           /* tags of tags */
 #define AGIT_MAX_CONFIG_DEPTH 16        /* include.path inside each other */
 #define AGIT_MAX_CONFIG_BYTES 16777216
 #define AGIT_MAX_PKT_LINE 65520
@@ -94,8 +95,9 @@ int agit_hash_object(int type, const void *data, size_t n, agit_oid *out);
 
 /* git check-ref-format: AGIT_OK for "refs/heads/main"; one level ("HEAD") only when one_level != 0 */
 int agit_check_ref(const char *name, int one_level);
-/* AGIT_ERR_SECURITY for a path that no repository may put into a working tree: absolute, "..", ".git" in any
- * spelling of any system (".GIT", "GIT~1", ".git ", ".git::$INDEX_ALLOCATION"), a backslash, a device name */
+/* AGIT_ERR_SECURITY for a path that is not safe on every system: absolute, "..", ".git" in any spelling of any system
+ * (".GIT", "GIT~1", ".git ", ".git::$INDEX_ALLOCATION"), a backslash, a device name, a dot or space at the end of a
+ * name, control characters and : < > " | ? * */
 int agit_check_path(const char *path);
 
 /* ------------------------------------------------------------------ a repository */
@@ -116,12 +118,14 @@ void agit_set_input(agit *g, agit_read_fn fn, void *ctx);
 /* One command, argv[0] its first word or a global option: {"-C", "dir", "log", "-n", "5", "--json"}. The value is
  * the exit status of the program: 0, 1 for a failure (or a difference with diff --exit-code), 2 for bad arguments.
  * After agit_open or agit_init it works on that repository, and paths are relative to the root of its working tree;
- * otherwise it looks for one from the current directory (or -C) upwards, and forgets it afterwards. Like the program it
+ * otherwise it looks for one from the current directory (or -C) upwards, and forgets it afterwards. The repository of
+ * g stays open and as it was when the command fails, has a -C of its own, or is init or clone. Like the program it
  * heeds the environment: GIT_DIR, GIT_CONFIG_GLOBAL, GIT_CEILING_DIRECTORIES, the names, GH_TOKEN and so on; unlike
  * the program it never asks for a password on the terminal */
 int agit_run(agit *g, int argc, const char *const *argv);
 
-/* the repository at path or above it, up to GIT_CEILING_DIRECTORIES; NULL: the current directory */
+/* the repository at path or above it, up to GIT_CEILING_DIRECTORIES; NULL: the current directory. After a failure of
+ * these two g has none */
 int agit_open(agit *g, const char *path);
 int agit_init(agit *g, const char *path, const char *branch, int bare); /* branch NULL: init.defaultBranch, main */
 const char *agit_git_dir(const agit *g);   /* "" before agit_open */
@@ -140,7 +144,8 @@ void agit_release(void *p);
 /* a pack as it comes from a server or a file (thin ones too) into objects/pack */
 int agit_add_pack(agit *g, const void *pack, size_t n, agit_oid *name);
 
-/* refs: symbolic ones are followed */
+/* refs: symbolic ones are followed, so that HEAD stands for its branch. Names begin with "refs/", or are HEAD or like
+ * ORIG_HEAD */
 int agit_ref_read(agit *g, const char *name, agit_oid *out);
 /* old_id NULL: whatever it is now; all zeros: it must not exist. message goes to the reflog, may be NULL */
 int agit_ref_update(agit *g, const char *name, const agit_oid *new_id, const agit_oid *old_id, const char *message);

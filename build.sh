@@ -571,7 +571,7 @@ sanitized_cli() {
     # shellcheck disable=SC2046
     program "$cc" "$out$EXE" src/agit_cli.c "$(base_link)" $(target_flags) "$@" || return 1
     "$py" -I test/cli_test.py --cli "$out$EXE" --work "build/cli-$kind" >"$out.log" 2>&1 || rc=$?
-    if [ "$rc" = 0 ]; then "$py" -I test/interop_parity.py --cli "$out$EXE" --git "$(find_git || echo git)" --work "build/parity-$kind" twin walk paths packs local http >>"$out.log" 2>&1 || rc=$?; fi
+    if [ "$rc" = 0 ]; then "$py" -I test/interop_parity.py --cli "$out$EXE" --git "$(find_git || echo git)" --work "build/parity-$kind" twin walk paths packs local http config audit >>"$out.log" 2>&1 || rc=$?; fi
     if [ "$rc" != 0 ]; then tail -n 150 "$out.log"; echo "the program ($kind): exit code $rc"; return 1; fi
     grep -E '^(cli_test|interop_parity):' "$out.log" | sed "s/^/$kind: /"
 }

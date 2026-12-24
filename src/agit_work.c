@@ -121,17 +121,12 @@ static void from_work(agit *g, ag_ignore *ig, const ag_index *ix, const char *pa
 }
 
 int ag_sub_head(agit *g, const char *path, agit_oid *id) { /* the commit of a repository inside this one */
-    agit sub = {0};
-    const int code = g->rt->code;
+    agit *sub = ag_repo_other(g);
     char *full = ag_wpath(g, path);
     int ok = 0;
-    sub.rt = g->rt;
-    if (ag_repo_try(&sub, full) && sub.dir) {
-        ok = ag_ref(&sub, "HEAD", id, 0) ? 1 : -1;
-        ag_repo_close(&sub);
-    }
-    g->rt->code = code;
-    ag_free(full);
+    if (ag_repo_try(sub, full)) ok = ag_ref(sub, "HEAD", id, 0) ? 1 : -1;
+    ag_repo_close(sub);
+    ag_free(sub), ag_free(full);
     return ok;
 }
 
