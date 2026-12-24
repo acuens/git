@@ -1,0 +1,60 @@
+# acuens/git builds against exactly these releases (./build.sh deps verifies every file), each one resolved into
+# build/_deps/acuens-NAME-vVERSION/ from ACUENS_NAME_DIR, ../acuens-NAME, ../extra/NAME, or the URL below.
+dep pack
+repo acuens/pack
+version 1.0.0
+tag v1.0.0
+commit 286da3530c886a8f06838ea5dcfea63d289cc6a0
+url https://github.com/acuens/pack/releases/download/v1.0.0/acuens-pack-v1.0.0-source.tar.gz
+tarball_sha256 f3772c4f066b89d1e1ef0f9e6a3ffbd2dbce04d54d67ea3573d857bdbedab6e7
+file 1dff025010e647a6f34b5a6baee1d0af07682a7e066bb72a250f1cec361bd91c LICENSE
+file 14b0ca28235dd5ad79e26e72afb8857a6ee18c89c3aa3623e08318ea61132111 include/acuens_pack.h
+file c27ba7d91f57e36a56cadc069dcbe60f77fa0eda0f0bfa80f03728addca1a230 src/apk_internal.h
+file f2035ce3aacd2a6800408973ddf45020ac863833248cd60ca6106e0d555f2b5c src/apk_util.c
+file 49a72de22653434ad2609cff69ce3995fffffc8175aa75c4f90bb64808dbdf4b src/apk_hash.c
+file 5cf2da91eb069cdbe3b465d0ea2f54ccabb78f86d898eb7addfa0883b5eeccdc src/apk_deflate.c
+
+dep tls
+repo acuens/tls
+version 1.0.0
+tag v1.0.0
+commit 4703543c60e9045826b4ae5fce5a4a6f2448952c
+url https://github.com/acuens/tls/releases/download/v1.0.0/acuens-tls-v1.0.0-source.tar.gz
+tarball_sha256 b91c75587d39bf8906a73fc1c637522b3c346f37b605447c00f094498ad5c073
+file 1dff025010e647a6f34b5a6baee1d0af07682a7e066bb72a250f1cec361bd91c LICENSE
+file b92181f24c52e2d2ed490475e5071c016c00825db79b02cfbd9185a63d3a1310 include/acuens_tls.h
+file 9f4465bf6fbb50590cf358d5d25e3f86561351e258057b48fc6a6a7c832a09fc src/atls_internal.h
+file c6dcba5db6473fcf4f2cb726d6cbe44e94d0aafe40597eaa2c671c407e240ccf src/atls_aead.c
+file 0f6e87ea2e75bd0aa688bc6dcf1f87569742b3fe443055d245da569314523985 src/atls_c25519.c
+file 730efa5a1caf3176a05a6387e1b266e51b4805ae645008a10fd0a4660c5281fe src/atls_der.c
+file ae2d6202b8b7830786bedf998b42c8ac61b37b017ec5320abcafaf20a123f626 src/atls_ec.c
+file fe5811c6e386ecd76fd6f19f20f430a8330481080c4737239d6c3aa1cfb0558a src/atls_mlkem.c
+file 61d8b402c4b48ebddfd2bd6b66e0d8f20f1feaf3a914e2a833833075755375d8 src/atls_os.c
+file 0bb2c2595719044a608ab408fa8db81d695e9a805954c93ddd8eb3ab0409b6ab src/atls_rsa.c
+file 013f83830748d610126ff9bb8d0c819e9b4b18235401753dc0ad222f695ae931 src/atls_sha2.c
+file 1903159ab57b6deae3bc8c1affb28495bd7d41f23240e3e6e4b6a066da2b7902 src/atls_sha3.c
+file de5bfcdf4bff9bc54a8b8457c78987496c75284bef039dcd5fac6a52e6f9d0e8 src/atls_tls.c
+file be6504359dc2b060687343e57122a6bb1ff645dd5e6f8cf08d3bf9df70bc1f85 src/atls_util.c
+file 64520dd836b8b6cd0c30ca626b75d66fc77a4dc51c0a80627ccb22e671321b08 src/atls_x509.c
+
+dep net
+repo acuens/net
+version 1.0.0
+tag v1.0.0
+commit 0f456d03d73ba45c35599a2ef252ecb901f6d9e6
+url https://github.com/acuens/net/releases/download/v1.0.0/acuens-net-v1.0.0-source.tar.gz
+tarball_sha256 pending
+file 1dff025010e647a6f34b5a6baee1d0af07682a7e066bb72a250f1cec361bd91c LICENSE
+file c74bfe84b038a0a82a64e8008fda6544d4503b77f7a9d9a610e2be5ec2fad5fa include/acuens_net.h
+file 92586500a628a5ee7ad1620f18657ae193e017b6f0b32cb7bafb9e99e46caec3 src/anet_internal.h
+file c6339ba787f05a440b3b405c30c1036fcf9fc070a0beec27d64da144e89bbedd src/anet_util.c
+file f6db56aecb4a58c75258e46fe0ce557689efd0b26a14c04e70ac27f8151a5a85 src/anet_os.c
+file ac837a43b6219f4c4a31f91f8f8dc0b0704203cdcf7d1fc05266dd4af7284a7d src/anet_url.c
+file fe4fcb0734b8f41343fffaa7e03f1bdcbfeebcd5d72556901234e35cdf90021a src/anet_dns.c
+file f92e253ee566ec51cec3a4aec9ad22ead3a2e71e0713af3b75defccecc13bd75 src/anet_conn.c
+file f35a1c9ebfd83741fa83c07c143236686331599e0156a2d002de612626fd260e src/anet_proxy.c
+file 5075b8e0a9d0cf32bf95492ee32abe762af7f59e6d5f5f33f7a12c36b7b16451 src/anet_tls.c
+file 99a6b8da4d09036d89e3be2cdd38e96616fef3d7c52194b0d627bf594bf057c7 src/anet_http1.c
+file 630204fdf453f0f06143336c1df04f10ba8d00bb29ce96c87c807834c459b9a8 src/anet_h2.c
+file 793849f58eeef6875997454e08897b4251b2a73b149f8c8d9146977bdb01a003 src/anet_inflate.c
+file 7ae33fb34b5bddbce5b1d627f70f3f342d128e2d477e3b91688acf96f5e79291 src/anet_client.c

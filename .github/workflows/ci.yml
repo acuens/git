@@ -1,0 +1,145 @@
+name: CI
+
+# Runs only when started by hand (Actions > CI > Run workflow, or
+# `gh workflow run ci.yml --ref main`). Pushes, pull requests and tags start
+# nothing, so no run uses minutes unasked.
+#
+# Linux and Windows must pass. acuens/pack, acuens/tls and acuens/net are fetched
+# from the URLs in deps.lock and checked file by file; then the program with and
+# without HTTP and the archives with GCC and Clang, the tests in C (every
+# allocation and every write failing in turn), sanitizers, the CLI contract, the
+# parity test against the runner's own git in both directions and over HTTP, and
+# every audit gate. macOS (Apple silicon) runs only when asked for
+# (gh workflow run ci.yml -f macos=true) and never blocks.
+on:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also build and test on macOS (informative, never blocks)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux (GCC 14 and Clang, sanitizers, parity with git, audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-14 clang lld llvm git mingw-w64-x86-64-dev
+          gcc-14 --version | head -n 1
+          clang --version | head -n 1
+          python3 --version
+          git --version
+
+      - name: acuens/pack, acuens/tls and acuens/net from deps.lock
+        run: ./build.sh deps
+
+      - name: Build (GCC 14)
+        env:
+          CC: gcc-14
+        run: ./build.sh build
+
+      - name: Tests (C tests, ASan + UBSan + LSan, trapping UBSan, CLI contract, parity with git)
+        env:
+          CC: gcc-14
+        run: ./build.sh test
+
+      - name: Audit (binaries, source, workflows, deps, privacy, arm64)
+        env:
+          CC: gcc-14
+          AUDIT_IDENTITY: 0
+        run: ./build.sh audit
+
+      - name: The same with Clang
+        env:
+          CC: clang
+        run: |
+          ./build.sh build
+          SANITIZE=0 ./build.sh test
+          ./build.sh audit binaries
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs-linux
+          path: |
+            build/acuens-git
+            build/acuens-git-nonet
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    name: Windows (MinGW-w64 UCRT64 GCC and Clang, parity with git)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner's MSYS2 provides a native MinGW-w64 gcc (UCRT), clang and objdump.
+      - name: MinGW-w64 gcc and clang
+        run: |
+          pkgs=
+          [ -x /c/msys64/ucrt64/bin/gcc.exe ] || pkgs="$pkgs mingw-w64-ucrt-x86_64-gcc"
+          [ -x /c/msys64/ucrt64/bin/clang.exe ] || pkgs="$pkgs mingw-w64-ucrt-x86_64-clang"
+          if [ -n "$pkgs" ]; then /c/msys64/usr/bin/pacman.exe -Sy --noconfirm --needed $pkgs; fi
+          echo 'C:\msys64\ucrt64\bin' >> "$GITHUB_PATH"
+
+      - name: acuens/pack, acuens/tls and acuens/net from deps.lock
+        run: |
+          gcc --version | head -n 1
+          clang --version | head -n 1
+          git --version
+          ./build.sh deps
+
+      - name: Build and audit the programs (GCC)
+        run: |
+          ./build.sh build
+          ./build.sh audit binaries
+
+      - name: Tests (C tests, trapping UBSan, CLI contract, parity with git)
+        run: ./build.sh test
+
+      - name: The same with Clang
+        env:
+          CC: clang
+        run: |
+          ./build.sh build
+          ./build.sh audit binaries
+          SANITIZE=0 ./build.sh test
+
+  macos:
+    name: macOS (Apple silicon, informative)
+    if: ${{ inputs.macos }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build, test and audit
+        run: |
+          ./build.sh deps
+          ./build.sh build
+          SANITIZE=0 ./build.sh test
+          ./build.sh audit binaries
