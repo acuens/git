@@ -253,7 +253,9 @@ static void look_at_ref(agit *g, void *arg) {
     const uint32_t v = *ag_map_at(g, &x->k->map, x->id, 1);
     const int type = type_of(g, x->id, v);
     if (v & BROKEN) return;
-    if (!type) complain(g, x->k, x->id, ag_str(g, "the ref '%s' names it, but there is no such object", x->path));
+    if (!x->path) { /* HEAD; when there is no such object, follow() says it */
+        if (type && type != AGIT_COMMIT) complain(g, x->k, x->id, "HEAD is no commit");
+    } else if (!type) complain(g, x->k, x->id, ag_str(g, "the ref '%s' names it, but there is no such object", x->path));
     else if (type != AGIT_COMMIT && ag_starts(x->path, "refs/heads/")) complain(g, x->k, x->id, ag_str(g, "the branch '%s' is no commit", x->path));
 }
 
@@ -266,6 +268,7 @@ void ag_cmd_fsck(agit *g, ag_args *a) {
     size_t i, n = 0;
     ag_ref_ent *refs;
     agit_oid id;
+    char *last;
     int dangling = 1, comma = 0;
     one x;
     memset(&k, 0, sizeof k), memset(&x, 0, sizeof x), memset(&id, 0, sizeof id);
@@ -294,7 +297,11 @@ void ag_cmd_fsck(agit *g, ag_args *a) {
     refs = ag_refs(g, "refs/", &n);
     if (g->bad_refs) complain(g, &k, 0, "a ref is damaged");
     for (i = 0; i < n; i++) x.id = &refs[i].id, x.path = refs[i].name, try_one(g, look_at_ref, &x);
-    if (!ag_ref(g, "HEAD", &id, 0) && !ag_symref(g, "HEAD")) complain(g, &k, 0, "HEAD is damaged");
+    i = (size_t)ag_ref(g, "HEAD", &id, &last);
+    if (!ag_starts(last, "refs/heads/")) { /* a branch was looked at above, or is not yet born */
+        if (i) x.id = &id, x.path = 0, try_one(g, look_at_ref, &x);
+        else complain(g, &k, 0, "HEAD is damaged");
+    }
     x.id = 0;
     if (try_one(g, find_roots, &x)) dangling = 0; /* nobody knows */
     for (i = 0; i < k.left.n; i++) *ag_map_at(g, &k.map, &k.left.a[i], 1) |= USED;

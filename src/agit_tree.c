@@ -8,8 +8,12 @@
 
 static const agit_oid zero = {{0}};
 
-static void tree_of(agit *g, const agit_oid *id, agit_oid *tree) { /* of a commit: there is no going on without it */
-    if (!ag_peel(g, id, AGIT_TREE, tree)) ag_fail(g, AGIT_ERR_CORRUPT, "the object %H is no commit", id);
+/* of a commit, not of a tag or a tree: there is no going on without it. tree NULL: it only has to be a commit */
+static void tree_of(agit *g, const agit_oid *id, agit_oid *tree) {
+    uint64_t size;
+    const int t = ag_header(g, id, &size);
+    if (!t) ag_fail(g, AGIT_ERR_NOTFOUND, "object %H not found", id);
+    if (t != AGIT_COMMIT || (tree && !ag_peel(g, id, AGIT_TREE, tree))) ag_fail(g, AGIT_ERR_CORRUPT, "the object %H is a %s, not a commit", id, ag_type_name(t));
 }
 
 /* the tree of HEAD; 0 (and all zeros) before the first commit */
@@ -767,11 +771,9 @@ void ag_cmd_commit(agit *g, ag_args *a) {
         if (!has_head) ag_fail(g, AGIT_ERR_NOTFOUND, "there is no commit yet to amend");
         ag_get_obj(g, &head, AGIT_COMMIT, &obj);
         ag_commit_parse(g, &obj, &old);
-        for (i = 0; i < old.n_parents; i++) {
-            AG_ROOM(g, parents, n, cap, agit_oid);
-            parents[n++] = old.parents[i];
-        }
-        if (n) tree_of(g, &old.parents[0], &base);
+        parents = old.parents, n = old.n_parents;
+        for (i = 0; i < n; i++)
+            if (!i || !ag_is_shallow(g, &head)) tree_of(g, &parents[i], i ? 0 : &base);
         if (n == 1 && !empty && ag_oid_eq(&base, &tree)) ag_fail(g, AGIT_ERR, "the commit would be empty now; --allow-empty makes it, 'reset HEAD^' removes it");
         if (!has_msg) ag_put(g, &msg, old.msg, old.msg_n), has_msg = 1;
         if (!reset_author) { /* the author stays, or with --author at least the date */
@@ -786,6 +788,7 @@ void ag_cmd_commit(agit *g, ag_args *a) {
         }
         text = state(g, "MERGE_HEAD") ? ag_slurp(g, ag_str(g, "%s/MERGE_HEAD", g->dir), 65536, 0) : 0;
         for (; text && ag_oid_hex(text, &id); text += 40 + (text[40] == '\n')) {
+            tree_of(g, &id, 0);
             AG_ROOM(g, parents, n, cap, agit_oid);
             parents[n++] = id;
         }
@@ -891,7 +894,6 @@ static void go(agit *g, const char *to, const going *w) {
         if (!w->create) target = to;
     }
     if (!w->create && !w->detach && ag_ref_ok(ref = ag_str(g, "refs/heads/%s", to), 0) && ag_ref(g, ref, &id, 0)) {
-        if (!ag_peel(g, &id, AGIT_COMMIT, &id)) ag_fail(g, AGIT_ERR_CORRUPT, "the branch '%s' is no commit", to);
         if (ag_checked_out(g, ref) == 2) ag_fail(g, AGIT_ERR_CONFLICT, "'%s' is checked out in another working tree", to);
     } else {
         ref = 0;

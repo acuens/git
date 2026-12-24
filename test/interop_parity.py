@@ -933,6 +933,28 @@ def part_audit():
         above = made("commit", ("tree %s\nparent %s\n%s" % (top, c, person)).encode())
         t.do(lambda r: gt(r, "update-ref", "--no-deref", "HEAD", above)), t("commit", "--amend", "--allow-empty", "-m", "x"), same("HEAD after it", *(gt(r, "rev-parse", "HEAD").out for r in (t.a, t.b)))
         t.do(lambda r: gt(r, "update-ref", "--no-deref", "HEAD", first))
+    # R2-P1-01: HEAD is no commit, or one with a parent that is none
+    of_first = made("tag", ("object %s\ntype commit\ntag t\ntagger C <c@d> 86400 +0000\n\nx\n" % first).encode())
+    head_was = read(t.a, ".git/HEAD").decode().strip()
+
+    def head(line):
+        for r in (t.a, t.b):
+            write(r, ".git/HEAD", line + "\n")
+    for it in (top, blob, of_first):
+        head(it)
+        for args in (["commit", "--allow-empty", "-m", "x"], ["commit", "--amend", "--allow-empty", "-m", "x"]):
+            t(*args)
+        for args in (["checkout", first], ["switch", "--detach", first], ["reset", "--hard"], ["reset", "--hard", first]):  # git leads away from it
+            bad(ag(t.a, *args), " ".join(args))
+        same("HEAD stays", *(read(r, ".git/HEAD") for r in (t.a, t.b)))
+        head(first)
+        t.do(lambda r: write(r, ".git/MERGE_HEAD", it + "\n"))
+        if it != of_first:  # git takes the commit that the tag is of; it never writes a tag there
+            t("commit", "--allow-empty", "-m", "x")
+        else:
+            bad(ag(t.a, "commit", "--allow-empty", "-m", "x"), "a merge with a tag")
+        t.do(lambda r: os.remove(os.path.join(r, ".git", "MERGE_HEAD")))
+    head(head_was)
     # A-R1-P1-1: what names an object says of what type it is
     r = os.path.join(WORK, "audit", "types")
     new_repo(r, gt)
@@ -960,6 +982,17 @@ def part_audit():
             gt(r, "update-ref", "-d", "refs/tags/x")
             path = os.path.join(r, ".git", "objects", one[:2], one[2:])
             os.chmod(path, stat.S_IWRITE | stat.S_IREAD), os.remove(path)
+    # R2-P1-02: where HEAD leads to, itself and by a tag; nothing else is wrong here
+    for kind, it in sorted(ids.items()):
+        gt(r, "update-ref", "refs/tags/x", it)
+        for line in (it, "ref: refs/tags/x"):
+            write(r, ".git/HEAD", line + "\n")
+            x, y = ag(r, "fsck", "--strict"), gt(r, "fsck", "--strict")
+            check(x.rc and y.rc and b"HEAD is no commit" in x.err and b"HEAD: not a commit" in y.err if kind != "commit" else not x.rc, "fsck, HEAD is %s, a %s: %r %r" % (line, kind, x, y))
+    for line in ("ref: refs/heads/none", "ref: refs/tags/none", "1" * 40):  # not yet born, and nothing
+        write(r, ".git/HEAD", line + "\n")
+        x, y = ag(r, "fsck", "--strict"), gt(r, "fsck", "--strict")
+        check((x.rc == 0) == (line == "ref: refs/heads/none") and (x.rc == 0) == (y.rc == 0), "fsck, HEAD is %s: %r %r" % (line, x, y))
 
 
 PARTS = ["twin", "walk", "diffs", "paths", "ignore", "packs", "revs", "archive", "local", "http", "config", "audit"]

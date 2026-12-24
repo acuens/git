@@ -501,8 +501,13 @@ static void add_tree(agit *g, reach *r, const agit_oid *id, uint32_t hint, int d
     if (*v) return;
     if (depth > AGIT_MAX_TREE_DEPTH) ag_fail(g, AGIT_ERR_LIMIT, "trees are more than %u deep in each other", (unsigned)AGIT_MAX_TREE_DEPTH);
     if (r->skip) {
+        const int there = ag_find(g, id, &o);
+        if (there && o.type != AGIT_TREE) { /* a damaged commit names it */
+            ag_free(o.p);
+            return;
+        }
         *v = SKIPPED;
-        if (!ag_find(g, id, &o)) return;
+        if (!there) return;
     } else {
         ag_want_add(g, r->out, id, hint);
         ag_get_obj(g, id, AGIT_TREE, &o);

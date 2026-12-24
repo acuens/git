@@ -375,15 +375,12 @@ static void write_ref(agit *g, void *arg) {
     ag_file *f;
     int had;
     check_name(g, u->name);
-    if (u->detach || u->target) {
-        had = ag_ref(g, u->name, &old, 0);
-        last = ag_strdup(g, u->name);
-    } else {
+    if (u->detach || u->target) last = ag_strdup(g, u->name);
+    else {
         ag_ref(g, u->name, &old, &last);
-        check_name(g, last);
+        check_name(g, last), check_room(g, last);
     }
     file = file_of(g, last);
-    if (!u->detach && !u->target) check_room(g, last);
     ag_mkparents(g, file);
     f = ag_lock(g, file);
     had = ag_ref(g, last, &old, 0); /* again, now that nobody else changes it */
@@ -396,7 +393,7 @@ static void write_ref(agit *g, void *arg) {
         uint64_t size;
         const int type = ag_header(g, u->id, &size);
         if (!type) ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' cannot be %H: there is no such object", last, u->id);
-        if (type != AGIT_COMMIT && (u->detach || ag_starts(last, "refs/heads/"))) ag_fail(g, AGIT_ERR_ARG, "'%s' cannot be %H, a %s", last, u->id, ag_type_name(type));
+        if (type != AGIT_COMMIT && (!strcmp(u->name, "HEAD") || !strcmp(last, "HEAD") || ag_starts(last, "refs/heads/"))) ag_fail(g, AGIT_ERR_ARG, "'%s' cannot be %H, a %s", last, u->id, ag_type_name(type));
         ag_fmt(g, &b, "%H\n", u->id);
     } else ag_fmt(g, &b, "ref: %s\n", u->target);
     ag_write(g, f, b.p, b.n);

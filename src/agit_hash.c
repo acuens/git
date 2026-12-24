@@ -101,9 +101,8 @@ int agit_hash_object(int type, const void *data, size_t n, agit_oid *out) {
     return AGIT_OK;
 }
 
-const char *ag_type_name(int type) {
-    static const char *const names[] = {"?", "commit", "tree", "blob", "tag"};
-    return names[type >= 1 && type <= 4 ? type : 0];
+const char *ag_type_name(int type) { /* one string: a table of addresses is larger */
+    return &"?\0\0\0\0\0\0commit\0tree\0\0\0blob\0\0\0tag"[type >= 1 && type <= 4 ? 7 * type : 0];
 }
 
 int ag_type_of(const char *s, size_t n) {

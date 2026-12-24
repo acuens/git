@@ -828,6 +828,8 @@ SOME = {  # options of git that a command here takes, or half of them, or none
     "ls-files": "-o -s -m -t --exclude-standard --error-unmatch", "reset": "--hard --soft --mixed=x", "restore": "--staged --source= --source=HEAD~1", "rev-parse": "--short=0 --short=99 --abbrev-ref --verify --show-toplevel --git-path", "status": "--porcelain=v2 --ignored -b -uall -ux",
     "switch": "-c -C --detach --orphan", "checkout": "-b -B --detach --orphan --ours", "tag": "-m -l --sort=x -d --points-at", "archive": "--format=tar --format= --prefix=../ -o", "cat-file": "-t -e", "clone": "--depth=0 --bare -b", "fetch": "--depth=1 --prune --unshallow -t", "push": "--force-with-lease= --tags --delete -u"}
 SOME["show"], SOME["pull"] = SOME["log"], SOME["fetch"]
+# options that take the next word as their value, here or there: "--json" is only a word then
+TAKES = "-m -F -o -b -B -c -C -n -s -t -u -U --contains --default --git-path --merged --orphan --points-at".split()
 # a value may be taken for the place of a new repository: none is absolute, "\\" alone neither, and "../" leads to the area of the part at most
 VALUES = ["", "HEAD", "HEAD~1", "main", "topic", "HEAD:a.txt", ":a.txt", "@{-1}", "@{99}", "HEAD^2", "HEAD^{/x", ":/first", "main..topic", "...", "^main", "a.txt", "d/", "../x", "*", "[a", "x\\", ":(glob)**", ":!a.txt", ":(", "-1", "99999999999999999999", "refs/heads/", "a.lock", "=", "user.name", "a.b.c", "tar",
           "A <", "\u4e2d", "a b\tc\nd", "%s%n", "https://", "ssh://x/y", "../b.git", "origin", "+main:main", "*:*", "refs/*:refs/*", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "0" * 40, "f" * 40]
@@ -855,7 +857,8 @@ def part_mixed():
             v = run(r, *args, timeout=60)
             if not check(v.rc in (0, 1, 2), "seed %d: %r: %r" % (seed + k, done, v)):
                 return
-            if "--json" in args[:args.index("--") if "--" in args else None] and "--help" not in args:
+            before = args[:args.index("--") if "--" in args else None]
+            if any(b == "--json" and a not in TAKES for a, b in zip(before, before[1:])) and "--help" not in args:
                 check(v.out.startswith(b'{"schema":"acuens-git/1"') and v.out.count(b"\n") == 1, "seed %d: %r: %r" % (seed + k, args, v))
             if n % 30 == 29:
                 want(run(r, "fsck", "--strict"), 0, what="seed %d: fsck after %r" % (seed + k, done))

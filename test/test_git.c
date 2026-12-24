@@ -2307,7 +2307,9 @@ static agit_oid child_of(const char *dir, const agit_oid *tree, const agit_oid *
 }
 static void false_trees(void) { /* the tree of a commit is something else: bytes of the stack were taken for it, or the tree of another commit */
     static const char *const visits[] = {"checkout %H", "checkout -f %H", "checkout -b new %H", "checkout -B new %H", "switch --detach %H", "switch -c new %H", "reset %H", "reset --hard %H", "reset --soft %H", "restore --source %H a.txt", "checkout %H -- a.txt", "checkout wrong", "switch wrong",
-                                         "archive %H", "diff %H", "diff HEAD %H", "show %H", "rev-parse %H^{tree}", 0};
+                                         "archive %H", "diff %H", "diff HEAD %H", "show %H", "rev-parse %H^{tree}", 0},
+                             *const lost[] = {"status", "commit --allow-empty -m x", "commit -a --allow-empty -m x", "commit --allow-empty -m x a.txt", "commit --amend --allow-empty -m x", "checkout main", "checkout -f main", "checkout --detach main", "checkout -b new", "checkout -B new main",
+                                              "switch main", "switch --detach main", "switch -c new main", "reset", "reset --soft main", "reset --hard", "reset --hard main", "reset main", "reset -- a.txt", "reset main -- a.txt", "rm -f a.txt", "restore --staged a.txt", 0};
     const char *dir = P("%s/a-r1-p0-2", W), *to = P("%s/a-r1-p0-2.clone", W), *head = "ref: refs/heads/main\n", *was;
     agit_oid no[4], main_id, tree, bad, id;
     text t = {0}, index;
@@ -2341,10 +2343,28 @@ static void false_trees(void) { /* the tree of a commit is something else: bytes
         CHECK(in(W, 0, P("clone -b wrong %s %s.new", dir, to)) == 1 && !has(P("%s.new", to)));
         CHECK(in(to, 0, "pull origin wrong") == 1 && holds(P("%s/a.txt", to), "one\n2\nthree\n") && is(to, "rev-parse HEAD", P("%H\n", &main_id)) && is(to, "status -s", "") && clean(P("%s/.git", to)));
     }
-    now_at = "HEAD is no commit";
-    was = P("%H\n", &no[0]), puts_to(P("%s/.git/HEAD", dir), was);
-    CHECK(cmd(g, 0, "status") == 1 && cmd(g, 0, "checkout main") == 1 && cmd(g, 0, "reset --hard") == 1 && unchanged(dir, was, &index));
-    puts_to(P("%s/.git/HEAD", dir), head);
+    no[1] = tree, tag_of(&t, &main_id, "commit"), no[3] = put_raw(dir, AGIT_TAG, t.p, t.n);
+    for (i = 0; i < 4; i++) { /* a blob, a tree, a tag of a tree, a tag of a commit */
+        was = P("%H\n", &no[i]), puts_to(P("%s/.git/HEAD", dir), was);
+        for (v = 0; lost[v]; v++) {
+            now_at = P("HEAD is no commit, %d: %s", i, lost[v]);
+            CHECK(cmd(g, 0, lost[v]) == 1 && strstr(agit_error(g), P("%H", &no[i])) && unchanged(dir, was, &index));
+        }
+        puts_to(P("%s/.git/HEAD", dir), head);
+        now_at = P("a branch is no commit, %d", i);
+        puts_to(P("%s/.git/refs/heads/wrong", dir), was);
+        CHECK(cmd(g, 0, "checkout wrong") == 1 && cmd(g, 0, "checkout -f wrong") == 1 && cmd(g, 0, "switch wrong") == 1 && unchanged(dir, head, &index));
+        puts_to(P("%s/.git/HEAD", dir), "ref: refs/heads/wrong\n");
+        CHECK(cmd(g, 0, "commit --allow-empty -m x") == 1 && cmd(g, 0, "checkout main") == 1 && cmd(g, 0, "reset --hard main") == 1 && unchanged(dir, "ref: refs/heads/wrong\n", &index));
+        puts_to(P("%s/.git/HEAD", dir), head);
+    }
+    CHECK(!cmd(g, 0, "commit --allow-empty -m more") && is(dir, "rev-parse HEAD^", P("%H\n", &main_id)));
+    now_at = "HEAD is a tag, and there is something to pull"; /* from a tag one gets to a commit, which is not to be merged into */
+    id = put_raw(to, AGIT_TAG, t.p, t.n), was = P("%H\n", &id), puts_to(P("%s/.git/HEAD", to), was);
+    done(&index), index = index_of(to);
+    CHECK(in(to, 0, "pull origin main") == 1 && holds(P("%s/.git/HEAD", to), was) && holds(P("%s/a.txt", to), "one\n2\nthree\n") && clean(P("%s/.git", to)));
+    done(&t), t = index_of(to);
+    CHECK(t.n == index.n && !memcmp(t.p, index.p, t.n));
     agit_free(g), done(&t), done(&index);
 }
 
@@ -2445,6 +2465,167 @@ static void false_types(void) { /* fsck knew the types of all objects, and did n
 
 /* ------------------------------------------------------------------ all of them */
 
+static agit_oid merge_of(const char *dir, const agit_oid *tree, const agit_oid *a, const agit_oid *b) {
+    const char *s = P("tree %H\nparent %H\nparent %H\nauthor E <e@example.com> 1 +0000\ncommitter E <e@example.com> 1 +0000\n\nx\n", tree, a, b);
+    return put_raw(dir, AGIT_COMMIT, s, strlen(s));
+}
+static void only_commits(void) { /* HEAD and branches name commits, by the public interface too; --amend looks at all parents */
+    static const char *const heads[] = {"%H\n", "ref: refs/heads/main\n", "ref: refs/heads/unborn\n", "ref: refs/tags/other\n", 0};
+    const char *dir = P("%s/r2-p1-01", W), *file = P("%s/.git/HEAD", dir), *shallow = P("%s/.git/shallow", dir), *was;
+    agit_oid no[5], main_id, main_tree, side, id;
+    text t = {0}, index;
+    agit *g;
+    int i, k, n;
+    fixture(dir);
+    index = index_of(dir), g = opened(dir);
+    CODE(0, agit_rev_parse(g, "HEAD", &main_id));
+    CODE(0, agit_rev_parse(g, "HEAD^{tree}", &main_tree));
+    CODE(0, agit_rev_parse(g, "HEAD^", &side));
+    no[0] = put_raw(dir, AGIT_BLOB, "no tree\n", 8), no[1] = main_tree;
+    tag_of(&t, &main_id, "commit"), no[2] = put_raw(dir, AGIT_TAG, t.p, t.n);
+    tag_of(&t, &main_tree, "tree"), no[3] = put_raw(dir, AGIT_TAG, t.p, t.n);
+    memset(&no[4], 0x77, sizeof no[4]);
+    CODE(0, agit_ref_update(g, "refs/tags/other", &main_id, 0, 0));
+    for (k = 0; heads[k]; k++) {
+        was = P(heads[k], &main_id), puts_to(file, was);
+        for (i = 0; i < 5; i++) {
+            const int code = i < 4 ? AGIT_ERR_ARG : AGIT_ERR_NOTFOUND;
+            now_at = P("HEAD is '%S', and is to be %d", was, strcspn(was, "\n"), i);
+            CODE(code, agit_ref_update(g, "HEAD", &no[i], 0, "no commit"));
+            CHECK(strstr(agit_error(g), P("%H", &no[i])));
+            if (k != 2) CODE(code, agit_ref_update(g, "HEAD", &no[i], &main_id, 0));
+            CODE(code, agit_ref_update(g, "refs/heads/main", &no[i], 0, 0));
+            CODE(code, agit_ref_update(g, "refs/heads/new", &no[i], 0, 0));
+            CHECK(unchanged(dir, was, &index) && holds(P("%s/.git/refs/tags/other", dir), P("%H\n", &main_id)) && is(dir, "rev-parse main", P("%H\n", &main_id)) && !has(P("%s/.git/refs/heads/unborn", dir)));
+        }
+    }
+    now_at = "what stays possible";
+    for (i = 0; i < 4; i++) CODE(0, agit_ref_update(g, "refs/tags/some", &no[i], 0, 0));
+    puts_to(file, P("%H\n", &main_id));
+    CODE(0, agit_ref_update(g, "HEAD", &side, &main_id, "back"));
+    CHECK(holds(file, P("%H\n", &side)) && is(dir, "rev-parse main", P("%H\n", &main_id)));
+    puts_to(file, "ref: refs/heads/unborn\n");
+    CODE(0, agit_ref_update(g, "HEAD", &main_id, 0, "born"));
+    CHECK(holds(file, "ref: refs/heads/unborn\n") && holds(P("%s/.git/refs/heads/unborn", dir), P("%H\n", &main_id)));
+    for (k = 0; k < 2; k++) /* the first parent, the second */
+        for (i = 0; i < 5; i++) {
+            now_at = P("amend: parent %d is %d", k + 1, i);
+            id = k ? merge_of(dir, &main_tree, &main_id, &no[i]) : merge_of(dir, &main_tree, &no[i], &main_id);
+            was = P("%H\n", &id), puts_to(file, was);
+            for (n = 0; n < 2; n++) CHECK(cmd(g, 0, n ? "commit --amend -m x" : "--json commit --amend --allow-empty -m x") == 1 && strstr(agit_error(g), P("%H", &no[i])) && unchanged(dir, was, &index));
+        }
+    now_at = "amend: good parents";
+    id = merge_of(dir, &main_tree, &main_id, &side), puts_to(file, P("%H\n", &id));
+    CHECK(!cmd(g, 0, "commit --amend -m x"));
+    CHECK(is(dir, "rev-parse HEAD^1 HEAD^2", P("%H\n%H\n", &main_id, &side)) && is(dir, "log -1 --format=%s", "x\n"));
+    agit_free(g);
+    now_at = "amend: where the history is cut"; /* there the other parents need not be here, and the first one must */
+    id = merge_of(dir, &main_tree, &main_id, &no[4]), puts_to(file, P("%H\n", &id)), puts_to(shallow, P("%H\n", &id));
+    CHECK(!in(dir, 0, "commit --amend -m x"));
+    id = merge_of(dir, &main_tree, &no[4], &main_id), was = P("%H\n", &id), puts_to(file, was), puts_to(shallow, was);
+    done(&index), index = index_of(dir);
+    CHECK(in(dir, 0, "commit --amend -m x") == 1 && unchanged(dir, was, &index));
+    ag_unlink(U, shallow), puts_to(file, P("%H\n", &main_id));
+    for (i = 0; i < 5; i++) {
+        now_at = P("a merge with %d", i);
+        puts_to(P("%s/.git/MERGE_HEAD", dir), P("%H\n", &no[i]));
+        CHECK(in(dir, 0, "commit -m x") == 1 && unchanged(dir, P("%H\n", &main_id), &index) && has(P("%s/.git/MERGE_HEAD", dir)));
+    }
+    puts_to(P("%s/.git/MERGE_HEAD", dir), P("%H\n", &side));
+    CHECK(!in(dir, 0, "commit -m x") && is(dir, "rev-parse HEAD^2", P("%H\n", &side)));
+    done(&t), done(&index);
+}
+
+static void fsck_of_head(void) { /* where HEAD leads to must be a commit; what is wrong is said once */
+    const char *dir = P("%s/r2-p1-02", W), *file = P("%s/.git/HEAD", dir), *path;
+    static const char *const names[] = {"a", "b", "c", "d", "e"};
+    agit_oid no[5], id;
+    text t = {0};
+    agit *g;
+    int i, k;
+    fixture(dir);
+    g = opened(dir);
+    CODE(0, agit_rev_parse(g, "HEAD", &id));
+    CODE(0, agit_rev_parse(g, "HEAD^{tree}", &no[1]));
+    no[0] = put_raw(dir, AGIT_BLOB, "no tree\n", 8), no[4] = id;
+    tag_of(&t, &id, "commit"), no[2] = put_raw(dir, AGIT_TAG, t.p, t.n);
+    tag_of(&t, &no[1], "tree"), no[3] = put_raw(dir, AGIT_TAG, t.p, t.n);
+    for (i = 0; i < 5; i++) CODE(0, agit_ref_update(g, P("refs/tags/%s", names[i]), &no[i], 0, 0));
+    agit_free(g);
+    for (i = 0; i < 5; i++)
+        for (k = 0; k < 2; k++) {
+            const char *want = i < 4 ? P("{\"id\":\"%H\",\"message\":\"HEAD is no commit\"}", &no[i]) : 0;
+            now_at = P("HEAD is %d, by %s", i, k ? "a tag" : "itself");
+            puts_to(file, k ? P("ref: refs/tags/%s\n", names[i]) : P("%H\n", &no[i]));
+            CHECK(faults(dir, "--json fsck --strict", want) == (i < 4) && faults(dir, "--json fsck", want) == (i < 4) && in(dir, 0, "fsck --strict") == (i < 4));
+        }
+    now_at = "HEAD names nothing";
+    memset(&id, 0x77, sizeof id), puts_to(file, P("%H\n", &id));
+    CHECK(faults(dir, "--json fsck --strict", P("{\"id\":\"%H\",\"message\":\"this object is missing\"}", &id)) == 1);
+    puts_to(file, "ref: refs/tags/none\n");
+    CHECK(faults(dir, "--json fsck --strict", "HEAD is damaged") == 1);
+    now_at = "a branch";
+    puts_to(file, "ref: refs/heads/none\n");
+    CHECK(!faults(dir, "--json fsck --strict", 0));
+    puts_to(file, "ref: refs/heads/wrong\n"), puts_to(P("%s/.git/refs/heads/wrong", dir), P("%H\n", &no[1]));
+    CHECK(faults(dir, "--json fsck --strict", "the branch 'refs/heads/wrong' is no commit") == 1);
+    ag_unlink(U, P("%s/.git/refs/heads/wrong", dir));
+    id = put_raw(dir, AGIT_BLOB, "another\n", 8), path = loose_path(dir, &id), puts_to(file, P("%H\n", &id));
+    for (i = 0; i < 2; i++) { /* that is what is wrong with it, and not of what type it seems to be */
+        size_t n = 0;
+        char *s = ag_slurp(U, loose_path(dir, &no[0]), 1 << 20, &n);
+        now_at = i ? "an object with the bytes of another" : "a damaged object";
+        ag_unlink(U, path);
+        if (i) put(path, s, n);
+        else puts_to(path, "nothing that zlib reads");
+        CHECK(faults(dir, "--json fsck --strict", P("%H", &id)) == 1);
+        puts_to(P("%s/.git/refs/tags/bad", dir), P("%H\n", &id));
+        CHECK(faults(dir, "--json fsck --strict", P("%H", &id)) == 1);
+        ag_unlink(U, P("%s/.git/refs/tags/bad", dir));
+    }
+    done(&t);
+}
+
+typedef struct reaching {
+    const agit_oid *want, *have;
+    ag_wants out;
+    int found; /* the empty file is among them */
+} reaching;
+static void reach_in(agit *g, void *arg) {
+    reaching *r = (reaching *)arg;
+    const agit_oid empty = object_id(AGIT_BLOB, "", 0);
+    size_t i;
+    memset(&r->out, 0, sizeof r->out);
+    ag_reach(g, r->want, 1, r->have, 1, 0, &r->out, 0, 0);
+    for (r->found = 0, i = 0; i < r->out.n; i++) r->found += ag_oid_eq(&r->out.a[i].id, &empty);
+}
+static void false_skips(void) { /* what a damaged commit of the other side calls its tree was left out, though the other side does not have it */
+    const char *dir = P("%s/r2-p2-01", W);
+    agit_oid empty, tree, want, have, id;
+    text t = {0};
+    reaching r;
+    int i;
+    fixture(dir);
+    empty = put_raw(dir, AGIT_BLOB, "", 0);
+    tree_entry(&t, "100644", "empty", &empty), tree = put_raw(dir, AGIT_TREE, t.p, t.n), want = commit_of(dir, &tree);
+    r.want = &want, r.have = &have;
+    for (i = 0; i < 4; i++) {
+        now_at = P("the tree of the other side is %d", i);
+        if (!i) id = empty; /* it was taken for a tree without files */
+        else if (i == 1) id = put_raw(dir, AGIT_BLOB, t.p, t.n); /* the same bytes as the tree */
+        else if (i == 2) id = commit_of(dir, &tree);
+        else memset(&id, 0x77, sizeof id);
+        have = commit_of(dir, &id);
+        CODE(0, run_in(dir, reach_in, &r));
+        CHECK(r.found == 1);
+    }
+    now_at = "the other side has it";
+    have = want, want = child_of(dir, &tree, &have);
+    CODE(0, run_in(dir, reach_in, &r));
+    CHECK(!r.found);
+    done(&t);
+}
+
 static const struct part {
     const char *name;
     void (*fn)(void);
@@ -2459,7 +2640,7 @@ static const struct part {
              {"b-p2-01", cut_answers},
 #endif
              {"b-p2-02", used_again}, {"b-p2-03", odd_values},
-             {"a-r1-p0-1", own_trees}, {"a-r1-p0-2", false_trees}, {"a-r1-p1-1", false_types},
+             {"a-r1-p0-1", own_trees}, {"a-r1-p0-2", false_trees}, {"a-r1-p1-1", false_types}, {"r2-p1-01", only_commits}, {"r2-p1-02", fsck_of_head}, {"r2-p2-01", false_skips},
              {"sweep-api", sweep_api}, {"sweep-writes", sweep_writes}, {"sweep-memory", sweep_memory}};
 
 typedef struct wish {
