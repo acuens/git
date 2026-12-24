@@ -30,7 +30,7 @@
     "max_pack_objects": "as the header of a pack says it; the table for them grows with objects that have really come",
     "max_delta_depth": "deltas on deltas when a pack is read; packs written here use 50 at most",
     "max_tree_depth": "directories inside each other, for every walk through a tree",
-    "max_tag_depth": "tags of tags; a pack is believed when it is read, so there can be a tag of itself",
+    "max_tag_depth": "tags of tags; a pack is believed when it is read, so there can be a tag of itself. From a commit to its tree is one step, and what is there must be a tree",
     "max_config_depth": "include.path and includeIf.*.path inside each other",
     "max_diff_lines": "on one side; above it, and past a budget of steps, the diff is still right but no longer minimal",
     "max_untrusted_alloc_bytes": "the largest single allocation that a size field of a file or a server can ask for: one object and a NUL",

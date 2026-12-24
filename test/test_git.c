@@ -661,7 +661,15 @@ static void ref(pack *k, const agit_oid *base, const void *delta, size_t n) {
     entry(k, 7, n, base->b, 20);
     zip(&k->t, delta, n);
 }
-static void pack_end(pack *k) { add_sum(&k->t); }
+static void pack_end(pack *k) { /* and the CRC-32 of every entry, for an index */
+    uint32_t i, j, c, at;
+    for (i = 0; i < k->n; i++) {
+        for (c = 0xffffffff, at = k->at[i]; at < (i + 1 < k->n ? k->at[i + 1] : k->t.n); at++)
+            for (c ^= (uint8_t)k->t.p[at], j = 0; j < 8; j++) c = c & 1 ? c >> 1 ^ 0xedb88320 : c >> 1;
+        k->crc[i] = ~c;
+    }
+    add_sum(&k->t);
+}
 
 static int add_pack(const char *dir, const void *p, size_t n) {
     agit *g;
@@ -2242,6 +2250,199 @@ static void odd_values(void) { /* values that end in characters that some take f
     CHECK(!in(dir, 0, "config --unset-all m.v") && holds(config, "[m]\n\tw = 0\n"));
 }
 
+static void tree_when_cancelled(agit *g, void *arg) {
+    agit_oid id;
+    g->rt->cancel = 1;
+    ag_peel(g, (const agit_oid *)arg, AGIT_TREE, &id);
+}
+static text index_of(const char *dir) {
+    text t = {0};
+    size_t n = 0;
+    const char *p = ag_slurp(U, P("%s/.git/index", dir), 1 << 24, &n);
+    if (p) add(&t, p, n);
+    return t;
+}
+static int unchanged(const char *dir, const char *head, const text *index) { /* HEAD, index, a file; no branch 'new', no lock */
+    text t = index_of(dir);
+    const int ok = holds(P("%s/.git/HEAD", dir), head) && t.n == index->n && !memcmp(t.p, index->p, t.n) && holds(P("%s/a.txt", dir), "one\n2\nthree\n") && !has(P("%s/.git/refs/heads/new", dir)) && clean(P("%s/.git", dir));
+    done(&t);
+    return ok;
+}
+static void own_trees(void) { /* a pack is believed: a commit can be its own tree, and two can be the tree of each other */
+    static const char *const visits[] = {"status", "diff --cached", "diff HEAD", "show", "log -p", "archive HEAD", "commit --allow-empty -m x", "commit --amend --allow-empty -m x", "reset", "reset --hard", "restore --source HEAD a.txt", "checkout HEAD -- a.txt",
+                                         "checkout -f HEAD", "switch -c new", "rm -f a.txt", "rev-parse HEAD^{tree}", 0};
+    const char *dir = P("%s/a-r1-p0-1", W), *s;
+    agit_oid ids[3], id;
+    pack k;
+    text idx = {0}, index;
+    agit *g;
+    int i, v;
+    fixture(dir);
+    index = index_of(dir);
+    pack_begin(&k, 3);
+    for (i = 0; i < 3; i++) memset(&ids[i], 0x22 + i, sizeof ids[i]);
+    for (i = 0; i < 3; i++) s = P("tree %H\nauthor E <e@example.com> 1 +0000\ncommitter E <e@example.com> 1 +0000\n\nring %d\n", &ids[i ? 3 - i : 0], i), object(&k, AGIT_COMMIT, s, strlen(s));
+    pack_end(&k), memcpy(k.id, ids, sizeof ids);
+    make_idx(&idx, &k, 0), install(dir, &k, &idx);
+    for (i = 0; i < 2; i++) {
+        const char *head = P("%H\n", &ids[i]);
+        now_at = i ? "two commits, each the tree of the other" : "a commit that is its own tree";
+        CODE(AGIT_ERR_CANCELLED, run_in(dir, tree_when_cancelled, &ids[i]));
+        g = opened(dir);
+        CODE(AGIT_ERR_CORRUPT, agit_rev_parse(g, P("%H^{tree}", &ids[i]), &id));
+        CODE(AGIT_ERR_CORRUPT, agit_rev_parse(g, P("%H:a.txt", &ids[i]), &id));
+        CHECK(cmd(g, 0, P("checkout %H", &ids[i])) == 1 && cmd(g, 0, "fsck") == 1);
+        puts_to(P("%s/.git/HEAD", dir), head);
+        for (v = 0; visits[v]; v++) now_at = visits[v], CHECK(cmd(g, 0, visits[v]) == 1 && unchanged(dir, head, &index));
+        puts_to(P("%s/.git/HEAD", dir), "ref: refs/heads/main\n");
+        CHECK(!cmd(g, 0, "status") && !cmd(g, 0, "rev-parse HEAD^{tree}"));
+        agit_free(g);
+    }
+    done(&k.t), done(&idx), done(&index);
+}
+
+static agit_oid child_of(const char *dir, const agit_oid *tree, const agit_oid *parent) {
+    const char *s = P("tree %H\nparent %H\nauthor E <e@example.com> 1 +0000\ncommitter E <e@example.com> 1 +0000\n\nx\n", tree, parent);
+    return put_raw(dir, AGIT_COMMIT, s, strlen(s));
+}
+static void false_trees(void) { /* the tree of a commit is something else: bytes of the stack were taken for it, or the tree of another commit */
+    static const char *const visits[] = {"checkout %H", "checkout -f %H", "checkout -b new %H", "checkout -B new %H", "switch --detach %H", "switch -c new %H", "reset %H", "reset --hard %H", "reset --soft %H", "restore --source %H a.txt", "checkout %H -- a.txt", "checkout wrong", "switch wrong",
+                                         "archive %H", "diff %H", "diff HEAD %H", "show %H", "rev-parse %H^{tree}", 0};
+    const char *dir = P("%s/a-r1-p0-2", W), *to = P("%s/a-r1-p0-2.clone", W), *head = "ref: refs/heads/main\n", *was;
+    agit_oid no[4], main_id, tree, bad, id;
+    text t = {0}, index;
+    agit *g;
+    int i, v;
+    fixture(dir);
+    CHECK(!in(W, 0, P("clone %s %s", dir, to)));
+    index = index_of(dir);
+    g = opened(dir);
+    CODE(0, agit_rev_parse(g, "HEAD", &main_id));
+    CODE(0, agit_rev_parse(g, "HEAD^{tree}", &tree));
+    no[0] = put_raw(dir, AGIT_BLOB, "no tree\n", 8), no[1] = commit_of(dir, &tree);
+    tag_of(&t, &tree, "tree"), no[2] = put_raw(dir, AGIT_TAG, t.p, t.n);
+    memset(&no[3], 0x77, sizeof no[3]);
+    for (i = 0; i < 4; i++) {
+        const int code = i < 3 ? AGIT_ERR_CORRUPT : AGIT_ERR_NOTFOUND;
+        bad = child_of(dir, &no[i], &main_id);
+        puts_to(P("%s/.git/refs/heads/wrong", dir), P("%H\n", &bad));
+        CODE(code, agit_rev_parse(g, P("%H^{tree}", &bad), &id));
+        for (v = 0; visits[v]; v++) {
+            now_at = P("%d: %s", i, visits[v]);
+            CHECK(cmd(g, 0, P(visits[v], &bad)) == 1 && strstr(agit_error(g), P("%H", &no[i])) && unchanged(dir, head, &index));
+        }
+        now_at = P("%d: amend", i); /* the parent is the bad one, and HEAD is good */
+        id = child_of(dir, &tree, &bad);
+        was = P("%H\n", &id), puts_to(P("%s/.git/HEAD", dir), was);
+        CHECK(cmd(g, 0, "commit --amend --allow-empty -m x") == 1 && strstr(agit_error(g), P("%H", &no[i])) && unchanged(dir, was, &index));
+        CHECK(cmd(g, 0, "commit --amend -m x") == 1 && strstr(agit_error(g), P("%H", &no[i])) && unchanged(dir, was, &index));
+        puts_to(P("%s/.git/HEAD", dir), head);
+        now_at = P("%d: from another repository", i);
+        CHECK(in(W, 0, P("clone -b wrong %s %s.new", dir, to)) == 1 && !has(P("%s.new", to)));
+        CHECK(in(to, 0, "pull origin wrong") == 1 && holds(P("%s/a.txt", to), "one\n2\nthree\n") && is(to, "rev-parse HEAD", P("%H\n", &main_id)) && is(to, "status -s", "") && clean(P("%s/.git", to)));
+    }
+    now_at = "HEAD is no commit";
+    was = P("%H\n", &no[0]), puts_to(P("%s/.git/HEAD", dir), was);
+    CHECK(cmd(g, 0, "status") == 1 && cmd(g, 0, "checkout main") == 1 && cmd(g, 0, "reset --hard") == 1 && unchanged(dir, was, &index));
+    puts_to(P("%s/.git/HEAD", dir), head);
+    agit_free(g), done(&t), done(&index);
+}
+
+static int faults(const char *dir, const char *line, const char *want) { /* how many errors fsck finds; -1: what it says of itself does not fit, or `want` is not among them */
+    text t = {0};
+    const int rc = in(dir, &t, line);
+    int n = 0;
+    const char *p;
+    for (p = t.p; (p = strstr(p, "\"message\":")) != 0; p++) n++;
+    if (rc != (n > 0) || !strstr(t.p, n ? "\"clean\":false" : "\"clean\":true") || (want && !strstr(t.p, want))) printf("     %s: status %d\n%s\n", line, rc, t.p), n = -1;
+    done(&t);
+    return n;
+}
+static const char *loose_path(const char *dir, const agit_oid *id) {
+    const char *hex = P("%H", id);
+    return P("%s/.git/objects/%S/%s", dir, hex, (size_t)2, hex + 2);
+}
+static agit_oid blob_from(const char *dir, int n) { /* a blob whose name begins with a byte from n to n + 15 */
+    agit_oid id;
+    const char *s;
+    int i = 0;
+    do s = P("blob %d\n", i++), id = object_id(AGIT_BLOB, s, strlen(s));
+    while (id.b[0] / 16 != n / 16);
+    return put_raw(dir, AGIT_BLOB, s, strlen(s));
+}
+static void false_types(void) { /* fsck knew the types of all objects, and did not compare them with what names them */
+    static const struct {
+        int type, in;
+        const char *how;
+    } ways[] = {{AGIT_TREE, AGIT_TREE, "40000"}, {AGIT_BLOB, AGIT_TREE, "100644"}, {AGIT_BLOB, AGIT_TREE, "100755"}, {AGIT_BLOB, AGIT_TREE, "120000"}, {AGIT_TREE, AGIT_COMMIT, "tree"}, {AGIT_COMMIT, AGIT_COMMIT, "parent"},
+                {AGIT_COMMIT, AGIT_TAG, 0}, {AGIT_TREE, AGIT_TAG, 0}, {AGIT_BLOB, AGIT_TAG, 0}, {AGIT_TAG, AGIT_TAG, 0}};
+    const char *dir = P("%s/a-r1-p1-1", W), *far = P("%s/a-r1-p1-1.far", W), *ref = P("%s/.git/refs/tags/lie", dir), *path, *want;
+    agit_oid ids[5], empty, id, lost, first;
+    text t = {0}, idx = {0};
+    pack k;
+    size_t i;
+    int type, wrong;
+    fixture(dir);
+    CHECK(!in(W, 0, P("init -b main %s", far)));
+    puts_to(P("%s/.git/objects/info/alternates", far), P("%s/.git/objects\n", dir));
+    ids[AGIT_BLOB] = put_raw(dir, AGIT_BLOB, "a blob\n", 7);
+    t.n = 0, tree_entry(&t, "100644", "f", &ids[AGIT_BLOB]), ids[AGIT_TREE] = put_raw(dir, AGIT_TREE, t.p, t.n);
+    ids[AGIT_COMMIT] = commit_of(dir, &ids[AGIT_TREE]);
+    tag_of(&t, &ids[AGIT_COMMIT], "commit"), add_s(&t, "another than those below\n"), ids[AGIT_TAG] = put_raw(dir, AGIT_TAG, t.p, t.n);
+    CHECK(!faults(dir, "--json fsck --strict", 0) && !faults(far, "--json fsck --strict", 0));
+    for (i = 0; i < AG_COUNT(ways); i++)
+        for (type = AGIT_COMMIT; type <= AGIT_TAG; type++) {
+            t.n = 0, wrong = type != ways[i].type;
+            now_at = P("%s, a %s in a %s", ways[i].how ? ways[i].how : ag_type_name(ways[i].type), ag_type_name(type), ag_type_name(ways[i].in));
+            if (ways[i].in == AGIT_TREE) tree_entry(&t, ways[i].how, "x", &ids[type]);
+            else if (ways[i].in == AGIT_TAG) tag_of(&t, &ids[type], ag_type_name(ways[i].type));
+            else add_s(&t, P("tree %H\n%sauthor E <e@example.com> 1 +0000\ncommitter E <e@example.com> 1 +0000\n\nx\n", *ways[i].how == 't' ? &ids[type] : &ids[AGIT_TREE], *ways[i].how == 't' ? "" : P("parent %H\n", &ids[type])));
+            want = wrong ? P("{\"id\":\"%H\",\"message\":\"this %s is named as a %s\"}", &ids[type], ag_type_name(type), ag_type_name(ways[i].type)) : 0;
+            id = put_raw(dir, ways[i].in, t.p, t.n), path = loose_path(dir, &id);
+            CHECK(faults(dir, "--json fsck", want) == wrong && faults(dir, "--json fsck --strict", want) == wrong); /* nothing leads there */
+            puts_to(ref, P("%H\n", &id));
+            CHECK(faults(dir, "--json fsck --strict", want) == wrong && in(dir, 0, "fsck") == wrong);
+            CHECK(ag_unlink(U, path));
+            pack_begin(&k, 1), object(&k, ways[i].in, t.p, t.n), pack_end(&k), make_idx(&idx, &k, 0), install(dir, &k, &idx);
+            CHECK(faults(dir, "--json fsck", want) == wrong);
+            ag_unlink(U, ref), ag_unlink(U, P("%s/.git/objects/pack/pack-1111111111111111111111111111111111111111.idx", dir)), ag_unlink(U, P("%s/.git/objects/pack/pack-1111111111111111111111111111111111111111.pack", dir));
+            put_raw(far, ways[i].in, t.p, t.n), path = loose_path(far, &id); /* what it names is in an alternate */
+            CHECK(faults(far, "--json fsck", want) == wrong && ag_unlink(U, path));
+            done(&k.t);
+        }
+    now_at = "named rightly and wrongly";
+    id = commit_of(dir, &ids[AGIT_BLOB]);
+    CHECK(faults(dir, "--json fsck", P("{\"id\":\"%H\",\"message\":\"this blob is named as a tree\"}", &ids[AGIT_BLOB])) == 1);
+    child_of(dir, &ids[AGIT_BLOB], &ids[AGIT_BLOB]), tag_of(&t, &ids[AGIT_BLOB], "tag"), put_raw(dir, AGIT_TAG, t.p, t.n);
+    CHECK(faults(dir, "--json fsck", P("{\"id\":\"%H\",\"message\":\"this blob is named as a tag\"}", &ids[AGIT_BLOB])) == 3); /* and as a commit */
+    now_at = "an alternate with a damaged object, and more and more objects"; /* the table of them grows when the damage is found; the blob was behind it, and then it is in front of it */
+    first = blob_from(dir, 0), id = blob_from(dir, 32);
+    lost = id, lost.b[0] += 64; /* one place for both in a table of 64, the first and the second half of one of 128 */
+    puts_to(loose_path(dir, &lost), "this is no object");
+    child_of(far, &lost, &id), child_of(far, &first, &ids[AGIT_COMMIT]); /* and one that is looked at before: it is not to be said twice */
+    for (i = 0; i < 64; i++) {
+        want = P("%d\n", (int)i), put_raw(far, AGIT_BLOB, want, strlen(want));
+        CHECK(faults(far, "--json fsck", P("{\"id\":\"%H\",\"message\":\"this blob is named as a commit\"}", &id)) == 3);
+    }
+    now_at = "good ones";
+    dir = P("%s/a-r1-p1-1.good", W);
+    CHECK(!in(W, 0, P("init -b main %s", dir)));
+    puts_to(P("%s/f", dir), "x\n");
+    CHECK(!in(dir, 0, "add f") && !in(dir, 0, "commit -m first") && !in(dir, 0, "commit --allow-empty -m second"));
+    CHECK(!in(dir, 0, "rm f") && !in(dir, 0, "commit -m 'an empty tree'"));
+    ids[0] = object_id(AGIT_BLOB, "x\n", 2), t.n = 0;
+    tree_entry(&t, "160000", "sub", &ids[0]), id = put_raw(dir, AGIT_TREE, t.p, t.n), commit_of(dir, &id); /* the commit of a submodule is in another repository */
+    CHECK(!in(dir, 0, "tag -a one -m 1") && !in(dir, 0, "tag -a two -m 2 one") && !in(dir, 0, "tag -a three -m 3 two") && !in(dir, 0, "tag -a tree -m t HEAD^{tree}") && !in(dir, 0, P("tag -a blob -m b %H", &ids[0])));
+    CHECK(!faults(dir, "--json fsck --strict", 0) && !in(dir, 0, "gc") && !faults(dir, "--json fsck --strict", 0));
+    dir = P("%s/a-r1-p1-1.empty", W), empty = object_id(AGIT_TREE, "", 0);
+    CHECK(!in(W, 0, P("init -b main %s", dir)));
+    id = commit_of(dir, &empty); /* a tree that nobody has written */
+    CHECK(!has(loose_path(dir, &empty)) && !faults(dir, "--json fsck --strict", 0) && !in(dir, 0, P("branch main %H", &id)) && !faults(dir, "--json fsck --strict", 0));
+    t.n = 0, tree_entry(&t, "100644", "f", &empty), put_raw(dir, AGIT_TREE, t.p, t.n);
+    CHECK(faults(dir, "--json fsck", P("{\"id\":\"%H\",\"message\":\"this tree is named as a blob\"}", &empty)) == 1);
+    done(&t), done(&idx);
+}
+
 /* ------------------------------------------------------------------ all of them */
 
 static const struct part {
@@ -2258,6 +2459,7 @@ static const struct part {
              {"b-p2-01", cut_answers},
 #endif
              {"b-p2-02", used_again}, {"b-p2-03", odd_values},
+             {"a-r1-p0-1", own_trees}, {"a-r1-p0-2", false_trees}, {"a-r1-p1-1", false_types},
              {"sweep-api", sweep_api}, {"sweep-writes", sweep_writes}, {"sweep-memory", sweep_memory}};
 
 typedef struct wish {

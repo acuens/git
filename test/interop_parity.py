@@ -920,6 +920,46 @@ def part_audit():
         path = os.path.join(r, ".git", "objects", "pack", "pack-" + name + end)
         os.chmod(path, stat.S_IWRITE | stat.S_IREAD), os.utime(path, (time.time() - 500,) * 2)
     ok(ag(r, "gc", "--no-prune"), "gc --no-prune"), same("an object that only the older pack had", gt(r, "cat-file", "-p", alone.decode()).out, b"in the older pack only\n"), fsck(r, "gc --no-prune")
+    # A-R1-P0-2: commits whose tree is something else, and one whose parent is such a commit
+    t.do(lambda r: gt(r, "reset", "-q", "--hard", first))
+    person = "author C <c@d> 86400 +0000\ncommitter C <c@d> 86400 +0000\n\nof nobody\n"
+    for it in (blob, first, made("tag", ("object %s\ntype tree\ntag t\ntagger C <c@d> 86400 +0000\n\nof a tree\n" % top).encode())):
+        c = made("commit", ("tree %s\nparent %s\n%s" % (it, first, person)).encode())
+        for args in (["checkout", c], ["checkout", "-f", c], ["checkout", "-b", "new", c], ["checkout", "-B", "new", c], ["switch", "--detach", c], ["switch", "-c", "new", c], ["reset", "--hard", c], ["checkout", c, "--", "a"], ["rev-parse", c + "^{tree}"], ["archive", c], ["diff", c]):
+            t(*args)
+        for args in (["restore", "--source", c, "a"], ["rev-parse", c + ":a"], ["reset", "--soft", c]):  # git removes the file, takes the tree of the other commit, goes there
+            bad(ag(t.a, *args), " ".join(args))
+        t.state()
+        above = made("commit", ("tree %s\nparent %s\n%s" % (top, c, person)).encode())
+        t.do(lambda r: gt(r, "update-ref", "--no-deref", "HEAD", above)), t("commit", "--amend", "--allow-empty", "-m", "x"), same("HEAD after it", *(gt(r, "rev-parse", "HEAD").out for r in (t.a, t.b)))
+        t.do(lambda r: gt(r, "update-ref", "--no-deref", "HEAD", first))
+    # A-R1-P1-1: what names an object says of what type it is
+    r = os.path.join(WORK, "audit", "types")
+    new_repo(r, gt)
+
+    def put(kind, data):
+        return gt(r, "hash-object", "-t", kind, "-w", "--stdin", "--literally", data=data).out.decode().strip()
+
+    def tagged(name, it, kind):
+        return ("object %s\ntype %s\ntag %s\ntagger C <c@d> 86400 +0000\n\nx\n" % (it, kind, name)).encode()
+    ids = {"blob": put("blob", b"a blob\n")}
+    ids["tree"] = put("tree", b"100644 f\0" + bytes.fromhex(ids["blob"]))
+    ids["commit"] = put("commit", ("tree %s\n%s" % (ids["tree"], person)).encode())
+    ids["tag"] = put("tag", tagged("t", ids["commit"], "commit"))
+    for want, how in (("tree", "40000"), ("blob", "100644"), ("blob", "100755"), ("blob", "120000"), ("tree", "tree"), ("commit", "parent"), ("commit", "tag"), ("tree", "tag"), ("blob", "tag"), ("tag", "tag")):
+        for kind, it in sorted(ids.items()):
+            if how == "tag":
+                one = put("tag", tagged("u", it, want))
+            elif how in ("tree", "parent"):
+                one = put("commit", ("tree %s\n%s%s" % (it if how == "tree" else ids["tree"], "parent %s\n" % it if how == "parent" else "", person.replace("nobody", how))).encode())
+            else:
+                one = put("tree", how.encode() + b" x\0" + bytes.fromhex(it))
+            gt(r, "update-ref", "refs/tags/x", one)
+            x, y = ag(r, "fsck", "--strict"), gt(r, "fsck", "--strict")
+            check((x.rc == 0) == (y.rc == 0) == (kind == want), "fsck, a %s named as a %s (%s): %r %r" % (kind, want, how, x, y))
+            gt(r, "update-ref", "-d", "refs/tags/x")
+            path = os.path.join(r, ".git", "objects", one[:2], one[2:])
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD), os.remove(path)
 
 
 PARTS = ["twin", "walk", "diffs", "paths", "ignore", "packs", "revs", "archive", "local", "http", "config", "audit"]

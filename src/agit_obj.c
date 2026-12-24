@@ -290,13 +290,18 @@ int ag_peel(agit *g, const agit_oid *id, int type, agit_oid *out) {
         if (t == AGIT_TAG) ag_untag(g, &at, &steps);
         else if (!type) break;
         else if (!t) ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", &at);
-        else if (t == AGIT_COMMIT && type == AGIT_TREE) {
+        else if (t == AGIT_COMMIT && type == AGIT_TREE) { /* one step, and it ends at a tree: a pack is believed, a commit can be its own tree */
             ag_obj o;
             ag_commit c;
+            ag_tick(g);
             ag_get_obj(g, &at, t, &o);
             ag_commit_parse(g, &o, &c);
             at = c.tree;
             ag_free(c.parents), ag_free(o.p);
+            t = ag_header(g, &at, &size);
+            if (!t) ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", &at);
+            if (t != AGIT_TREE) ag_fail(g, AGIT_ERR_CORRUPT, "the object %H is a %s, not a tree", &at, ag_type_name(t));
+            break;
         } else return 0;
     }
     *out = at;

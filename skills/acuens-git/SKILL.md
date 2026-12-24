@@ -113,6 +113,8 @@ none. Bytes that are not UTF-8 become U+FFFD.
   that is good on every system: no `..`, backslash, drive or `.git`.
 - Outside of `refs/` a ref is `HEAD` or a name like `ORIG_HEAD`. A ref whose file is damaged is not deleted. Tags of
   tags are followed 64 deep.
+- A commit whose tree is missing or is no tree is refused, by `reset --soft` too; when `HEAD` is one, `checkout -f`
+  and `reset --hard` do not lead away from it.
 - `config` writes a value that ends in a vertical tab or a form feed in quotes.
 - `gc` packs everything that is in use and removes what has been out of use for two weeks (`--prune=now`: at once,
   when nobody else is writing).

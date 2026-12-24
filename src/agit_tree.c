@@ -8,11 +8,15 @@
 
 static const agit_oid zero = {{0}};
 
+static void tree_of(agit *g, const agit_oid *id, agit_oid *tree) { /* of a commit: there is no going on without it */
+    if (!ag_peel(g, id, AGIT_TREE, tree)) ag_fail(g, AGIT_ERR_CORRUPT, "the object %H is no commit", id);
+}
+
 /* the tree of HEAD; 0 (and all zeros) before the first commit */
 static int head_tree(agit *g, agit_oid *commit, agit_oid *tree) {
     *commit = *tree = zero;
     if (!ag_ref(g, "HEAD", commit, 0)) return 0;
-    if (!ag_peel(g, commit, AGIT_TREE, tree)) ag_fail(g, AGIT_ERR_CORRUPT, "HEAD is no commit");
+    tree_of(g, commit, tree);
     return 1;
 }
 
@@ -767,7 +771,7 @@ void ag_cmd_commit(agit *g, ag_args *a) {
             AG_ROOM(g, parents, n, cap, agit_oid);
             parents[n++] = old.parents[i];
         }
-        if (n) ag_peel(g, &old.parents[0], AGIT_TREE, &base);
+        if (n) tree_of(g, &old.parents[0], &base);
         if (n == 1 && !empty && ag_oid_eq(&base, &tree)) ag_fail(g, AGIT_ERR, "the commit would be empty now; --allow-empty makes it, 'reset HEAD^' removes it");
         if (!has_msg) ag_put(g, &msg, old.msg, old.msg_n), has_msg = 1;
         if (!reset_author) { /* the author stays, or with --author at least the date */
@@ -872,7 +876,7 @@ static char *remote_branch(agit *g, const char *name) { /* refs/remotes/X/name w
 
 /* HEAD, index and files to what `to` names: a branch, or a commit when it is none */
 static void go(agit *g, const char *to, const going *w) {
-    agit_oid id, tree, old, old_tree;
+    agit_oid id = zero, tree = zero, old, old_tree;
     char *ref = 0, *from = ag_head_name(g), *name;
     const int had = head_tree(g, &old, &old_tree);
     ag_index *ix;
@@ -904,7 +908,7 @@ static void go(agit *g, const char *to, const going *w) {
         if (!w->reset && ag_ref(g, ref, &tree, 0)) ag_fail(g, AGIT_ERR_EXISTS, "there is a branch '%s' already", w->create);
     }
     if (!w->force && state(g, "MERGE_HEAD")) ag_fail(g, AGIT_ERR_CONFLICT, "a merge is under way: commit it first, or -f gives it up");
-    ag_peel(g, &id, AGIT_TREE, &tree);
+    tree_of(g, &id, &tree);
     ix = ag_index_read(g, 1);
     if (!w->force && ag_index_unmerged(ix)) ag_fail(g, AGIT_ERR_CONFLICT, "the index has conflicts that must be settled first");
     if (w->force || !had || !ag_oid_eq(&tree, &old_tree)) ag_checkout(g, ix, had ? &old_tree : 0, &tree, w->force), ag_index_write(g, ix);
@@ -1174,7 +1178,7 @@ void ag_cmd_reset(agit *g, ag_args *a) {
     }
     if (!*how) how = "mixed";
     if (*how != 's' && (*how == 'h' || !g->work)) ag_need_work(g);
-    if (had || skip) ag_rev_must(g, rev, AGIT_COMMIT, &id), ag_peel(g, &id, AGIT_TREE, &tree);
+    if (had || skip) ag_rev_must(g, rev, AGIT_COMMIT, &id), tree_of(g, &id, &tree);
     if (*how == 's' && state(g, "MERGE_HEAD")) ag_fail(g, AGIT_ERR_CONFLICT, "a merge is under way: --soft does not end it");
     if (*how != 's') {
         ix = ag_index_read(g, 1);

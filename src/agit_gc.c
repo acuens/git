@@ -68,7 +68,7 @@ static void roots(agit *g, ids *l) {
 
 /* ------------------------------------------------------------------ fsck */
 
-enum { TYPE = 7, USED = 8, REACHED = 16, BROKEN = 32 };
+enum { TYPE = 7, USED = 8, REACHED = 16, BROKEN = 32, SAID = 5 }; /* and the bit SAID + type: something says that it is of this type */
 
 typedef struct check {
     ag_map map; /* the type of every object that is there and good */
@@ -88,7 +88,7 @@ static void complain(agit *g, check *k, const agit_oid *id, const char *what) {
     else ag_note(g, "error: %s", what);
 }
 
-static void use(agit *g, check *k, const agit_oid *id) { *ag_map_at(g, &k->map, id, 1) |= USED; }
+static void use(agit *g, check *k, const agit_oid *id, int type) { *ag_map_at(g, &k->map, id, 1) |= USED | 1u << (SAID + type); }
 
 static const char *person(const char *s, const char *end) { /* "Name <mail> 1700000000 +0100\n" */
     const char *p = s, *d;
@@ -125,21 +125,21 @@ static void look(agit *g, check *k, const agit_oid *id, const ag_obj *o) {
             if (ag_oid_zero(&t.id)) ag_fail(g, AGIT_ERR_CORRUPT, "the entry %s is all zeros", ag_quoted(g, ag_strndup(g, t.name, t.len)));
             if (!ag_name_ok(0, t.name, t.len, 0)) ag_fail(g, AGIT_ERR_SECURITY, "the forbidden name %s", ag_quoted(g, ag_strndup(g, t.name, t.len)));
             if (k->strict && t.raw != t.mode) ag_fail(g, AGIT_ERR_CORRUPT, "the mode %o of %s", (unsigned)t.raw, ag_quoted(g, ag_strndup(g, t.name, t.len)));
-            if (!AG_IS_SUB(t.mode)) use(g, k, &t.id);
+            if (!AG_IS_SUB(t.mode)) use(g, k, &t.id, AG_IS_DIR(t.mode) ? AGIT_TREE : AGIT_BLOB);
         }
     } else if (o->type == AGIT_COMMIT) {
         ag_commit c;
         ag_commit_parse(g, o, &c);
         line_of(g, p, end, "author "), line_of(g, p, end, "committer ");
-        use(g, k, &c.tree);
-        for (i = 0; i < c.n_parents && !ag_is_shallow(g, id); i++) use(g, k, &c.parents[i]);
+        use(g, k, &c.tree, AGIT_TREE);
+        for (i = 0; i < c.n_parents && !ag_is_shallow(g, id); i++) use(g, k, &c.parents[i], AGIT_COMMIT);
         ag_free(c.parents);
     } else if (o->type == AGIT_TAG) {
         ag_tag t;
         ag_tag_parse(g, o, &t);
         if (t.has_tagger) line_of(g, p, end, "tagger ");
         if (!ag_ref_ok(ag_str(g, "refs/tags/%S", t.name, t.name_n), 0)) ag_fail(g, AGIT_ERR_CORRUPT, "the name of the tag");
-        use(g, k, &t.id);
+        use(g, k, &t.id, t.type);
     }
     *ag_map_at(g, &k->map, id, 1) |= (uint32_t)o->type;
 }
@@ -233,11 +233,25 @@ static void follow(agit *g, void *arg) { /* what is reached must be there, and w
     ag_free(o.p);
 }
 
+static int type_of(agit *g, const agit_oid *id, uint32_t v) { /* 0: broken, or not there; an alternate can have it */
+    uint64_t size;
+    return v & (TYPE | BROKEN) ? (int)(v & TYPE) : ag_header(g, id, &size);
+}
+
+static void compare(agit *g, void *arg) { /* what it is with what is said of it, once */
+    const one *x = (const one *)arg;
+    uint32_t *v = ag_map_at(g, &x->k->map, x->id, 0), said = *v >> SAID;
+    int type, t;
+    *v &= TYPE | USED | REACHED | BROKEN;
+    type = type_of(g, x->id, *v);
+    for (t = AGIT_COMMIT; type && t <= AGIT_TAG; t++)
+        if (t != type && said >> t & 1) complain(g, x->k, x->id, ag_str(g, "this %s is named as a %s", ag_type_name(type), ag_type_name(t)));
+}
+
 static void look_at_ref(agit *g, void *arg) {
     const one *x = (const one *)arg;
     const uint32_t v = *ag_map_at(g, &x->k->map, x->id, 1);
-    uint64_t size;
-    const int type = v & TYPE || v & BROKEN ? (int)(v & TYPE) : ag_header(g, x->id, &size);
+    const int type = type_of(g, x->id, v);
     if (v & BROKEN) return;
     if (!type) complain(g, x->k, x->id, ag_str(g, "the ref '%s' names it, but there is no such object", x->path));
     else if (type != AGIT_COMMIT && ag_starts(x->path, "refs/heads/")) complain(g, x->k, x->id, ag_str(g, "the branch '%s' is no commit", x->path));
@@ -273,6 +287,10 @@ void ag_cmd_fsck(agit *g, ag_args *a) {
         x.id = 0, x.pk = pk;
         try_one(g, read_pack, &x);
     }
+    do /* a failure can make the map larger: then everything is in another place */
+        for (n = k.map.cap, i = 0; i < k.map.cap; i++)
+            if (k.map.v[i] >> (SAID + 1)) id = k.map.k[i], x.id = &id, try_one(g, compare, &x);
+    while (n != k.map.cap);
     refs = ag_refs(g, "refs/", &n);
     if (g->bad_refs) complain(g, &k, 0, "a ref is damaged");
     for (i = 0; i < n; i++) x.id = &refs[i].id, x.path = refs[i].name, try_one(g, look_at_ref, &x);
