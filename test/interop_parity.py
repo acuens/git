@@ -23,6 +23,7 @@ library only; the only network is 127.0.0.1.
 """
 import argparse
 import base64
+import concurrent.futures
 import gzip
 import http.server
 import os
@@ -1039,6 +1040,49 @@ def part_audit():
             check((x.rc != 0) == (y.rc != 0) == reached and (it.encode() in x.err) == reached, "fsck, zeros in a %s, %r: %r %r" % (kind, reached, x, y))
         path = os.path.join(r, ".git", "objects", it[:2], it[2:])
         os.remove(os.path.join(r, ".git", "refs", "tags", "z")), os.chmod(path, stat.S_IWRITE | stat.S_IREAD), os.remove(path)
+    # R4-P1-01, R4-P1-02: refs that cannot be read; gc removes nothing then, and fsck says it
+    base = area("audit-refs")
+    r = os.path.join(base, "r")
+    new_repo(r, gt), gt(r, "config", "core.logallrefupdates", "false"), write(r, "a", "1\n"), gt(r, "add", "a"), gt(r, "commit", "-q", "-m", "1"), gt(r, "checkout", "-q", "-b", "side")
+    write(r, "a", "2\n"), gt(r, "commit", "-q", "-a", "-m", "2"), gt(r, "checkout", "-q", "main")
+    side, here = gt(r, "rev-parse", "side").out.decode().strip(), gt(r, "rev-parse", "main").out.decode().strip()
+    write(r, ".git/worktrees/w/HEAD", here + "\n"), write(r, ".git/worktrees/w/commondir", "../..\n"), write(r, ".git/worktrees/w/gitdir", base.replace(os.sep, "/") + "/w/.git\n")
+    write(base, "w/.git", "gitdir: ../r/.git/worktrees/w\n"), check(gt(r, "rev-parse", "--verify", "HEAD^{tree}").rc == 0, "the repository of these")
+    zero, seven, last = "0" * 40, "7" * 40, "refs/heads/side"
+    refuse = [(last, "corrupt\n"), (last, side + "_\n"), (last, " " + side + "\n"), (last, side[:30]), (last, ""), (last, zero + "\n"), (last, seven + "\n"), ("refs/tags/t", side + "_\n"), ("refs/heads/a..b", side + "\n"), ("refs/bisect/bad", side + "_\n"), ("HEAD", " " + side + "\n"),
+              ("HEAD", zero + "\n"), ("HEAD", seven + "\n"), ("HEAD", "ref: ../config\n"), ("worktrees/w/HEAD", zero + "\n"), ("worktrees/w/HEAD", seven + "\n"), ("packed-refs", zero + " refs/heads/z\n"), ("packed-refs", seven + " refs/heads/z\n"), ("packed-refs", "corrupt\n")]
+    stricter = [("HEAD", "ref: refs/tags/none\n"), ("worktrees/w/HEAD", "corrupt\n"), ("refs/heads/b", "ref: ../config\n"), ("refs/heads/b", "ref: refs/heads/b..c\n"), ("refs/heads/b", "ref: config\n"), ("refs/heads/b", "ref: refs/heads/b\n")]
+    fine = [("refs/remotes/origin/HEAD", "ref: refs/remotes/origin/gone\n"), ("refs/heads/b", "ref: refs/heads/gone\n"), ("refs/heads/b", "ref: refs/heads/side\n"), ("HEAD", "ref: refs/heads/none\n"), ("refs/heads/x.lock", ""), ("MERGE_HEAD", seven + "\n"), ("FETCH_HEAD", seven + "\t\tx\n")]
+
+    def damaged(job):
+        name, text, how = job
+        both = []
+        for who, tool in (("a", ag), ("b", gt)):
+            d = os.path.join(base, "%s%d" % (who, jobs.index(job)))
+            shutil.copytree(r, d)
+            if how != "fine" and last not in name and "packed" not in name:
+                os.remove(os.path.join(d, ".git", *last.split("/")))
+            write(d, ".git/" + name, text)
+            here_only = ("--git-dir=" + os.path.join(d, ".git"), "--work-tree=" + d) if tool is gt else ()  # with a damaged HEAD git takes the next repository above
+            look, tidy = tool(d, *(here_only + ("fsck", "--strict"))), tool(d, *(here_only + ("gc", "-q", "--prune=now")))
+            stays = read(d, ".git/" + name) == text.encode() if name != "packed-refs" else text.split()[0].encode() in read(d, ".git/packed-refs")
+            write(d, ".git/HEAD", side + "\n"), write(d, ".git/refs/heads/side", side + "\n")
+            for f in (name, "worktrees/w/HEAD") if name not in ("HEAD", last) else ("worktrees/w/HEAD",):
+                os.path.lexists(os.path.join(d, ".git", *f.split("/"))) and os.remove(os.path.join(d, ".git", *f.split("/")))
+            shutil.rmtree(os.path.join(d, ".git", "worktrees"), onerror=force)
+            both.append((look, tidy, stays, gt(d, "cat-file", "-e", side).rc == 0))
+            rmtree(d)
+        return job, both
+    jobs = [(n, x, "refuse") for n, x in refuse] + [(n, x, "stricter") for n, x in stricter] + [(n, x, "fine") for n, x in fine]
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for (name, text, how), (a, b) in pool.map(damaged, jobs):
+            what = "%s is %r, %s: %r %r" % (name, text, how, a, b)
+            check((a[1].rc == 0) == (how == "fine") and a[2] and a[3] and (b[1].rc == 0) == (how != "refuse"), "gc, " + what)
+            check(a[0].rc == 0 if how == "fine" and "gone" not in text else a[0].rc == 1, "fsck, " + what)
+            check(a[0].rc != 0 or b[0].rc == 0, "fsck where git finds something, " + what)
+    if not WIN:  # as git-new-workdir makes them
+        write(r, ".git/info/heads/x", side + "\n"), os.remove(os.path.join(r, ".git", "refs", "heads", "side")), os.symlink("../../info/heads", os.path.join(r, ".git", "refs", "heads", "there"))
+        ok(ag(r, "gc", "--prune=now"), "gc, a directory of refs is a link"), ok(gt(r, "cat-file", "-e", "there/x^{tree}"), "its commit is there")
 
 
 PARTS = ["twin", "walk", "diffs", "paths", "ignore", "packs", "revs", "archive", "local", "http", "config", "audit"]

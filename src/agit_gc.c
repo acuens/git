@@ -36,34 +36,56 @@ static void add_logs(agit *g, ids *l, const char *dir) {
     }
 }
 
-static void add_heads(agit *g, ids *l, const char *dir) { /* HEAD and the like, logs and index of one working tree */
+static void add_heads(agit *g, ids *l, const char *dir, int what) { /* of one working tree, 1: HEAD and the like, 2: logs, 4: index */
     static const char names[] = "HEAD\0ORIG_HEAD\0MERGE_HEAD\0FETCH_HEAD\0CHERRY_PICK_HEAD\0REVERT_HEAD\0REBASE_HEAD\0AUTO_MERGE\0";
     const char *name;
     size_t i, n;
     agit_oid id;
     char *s;
     ag_index ix;
-    AG_EACH(name, names) {
+    if (what & 1) AG_EACH(name, names) {
         s = ag_slurp(g, ag_str(g, "%s/%s", dir, name), 1 << 26, 0);
         for (; s && *s; s += strcspn(s, "\n"), s += *s == '\n')
-            if (strcspn(s, "\n") >= 40 && ag_oid_hex(s, &id)) add_id(g, l, &id);
+            if (strcspn(s, "\n") >= 40 && ag_oid_hex(s, &id) && ag_has(g, &id)) add_id(g, l, &id); /* FETCH_HEAD may be old */
     }
-    add_logs(g, l, ag_str(g, "%s/logs", dir));
+    if (what & 2) add_logs(g, l, ag_str(g, "%s/logs", dir));
     memset(&ix, 0, sizeof ix);
-    s = ag_slurp(g, ag_str(g, "%s/index", dir), (size_t)1 << 30, &n);
+    s = what & 4 ? ag_slurp(g, ag_str(g, "%s/index", dir), (size_t)1 << 30, &n) : 0;
     if (s) ag_index_parse(g, &ix, (uint8_t *)s, n);
     for (i = 0; i < ix.n; i++)
         if (!AG_IS_SUB(ix.a[i].mode)) add_id(g, l, &ix.a[i].id);
 }
 
-static void roots(agit *g, ids *l) {
+static char **trees(agit *g, size_t *n) { /* the .git directory of every working tree */
+    ag_name *w = ag_list(g, ag_str(g, "%s/worktrees", g->common), n);
+    char **a = (char **)ag_alloc(g, ag_mul(g, *n + 1, sizeof *a));
+    size_t i, k = 0;
+    a[k++] = g->common;
+    for (i = 0; i < *n; i++)
+        if (w[i].kind != AG_FILE) a[k++] = ag_str(g, "%s/worktrees/%s", g->common, w[i].name);
+    *n = k;
+    return a;
+}
+
+static void live(agit *g, ids *l, const char *name, const agit_oid *id) {
+    if (ag_oid_zero(id) || !ag_has(g, id)) ag_fail(g, AGIT_ERR_CORRUPT, "'%s' names %H, but there is no such object: nothing is removed", name, id);
+    add_id(g, l, id);
+}
+
+/* what nobody names is removed: so all that can name something must be read, or nothing is; all 0: only the refs */
+static void roots(agit *g, ids *l, int all) {
     size_t n = 0, i;
     ag_ref_ent *a = ag_refs(g, "refs/", &n);
-    ag_name *w;
-    for (i = 0; i < n; i++) add_id(g, l, &a[i].id);
-    add_heads(g, l, g->common);
-    w = ag_list(g, ag_str(g, "%s/worktrees", g->common), &n);
-    for (i = 0; i < n; i++) add_heads(g, l, ag_str(g, "%s/worktrees/%s", g->common, w[i].name));
+    agit_oid id;
+    char **dirs, *last;
+    if (g->bad_refs) ag_fail(g, AGIT_ERR_CORRUPT, "a ref is damaged, fsck says which: nothing is removed");
+    for (i = 0; i < n; i++) live(g, l, a[i].name, &a[i].id);
+    dirs = trees(g, &n);
+    for (i = 0; i < n; i++) {
+        if (ag_ref_in(g, dirs[i], "HEAD", &id, &last)) live(g, l, ag_str(g, "%s/HEAD", dirs[i]), &id);
+        else if (!ag_starts(last, "refs/heads/")) ag_fail(g, AGIT_ERR_CORRUPT, "'%s/HEAD' leads to '%s', and that is not there: nothing is removed", dirs[i], last);
+        if (all) add_heads(g, l, dirs[i], 7);
+    }
 }
 
 /* ------------------------------------------------------------------ fsck */
@@ -73,7 +95,7 @@ enum { TYPE = 7, USED = 8, REACHED = 16, BROKEN = 32, SAID = 5 }; /* and the bit
 typedef struct check {
     ag_map map; /* the type of every object that is there and good */
     ids left;   /* to be followed */
-    int strict, errors, warnings, comma;
+    int strict, errors, warnings, comma, blind; /* blind: not all that is in use is known */
     uint64_t objects;
     const char *path; /* of a loose one */
     const agit_oid *id;
@@ -149,7 +171,9 @@ typedef struct one {
     const agit_oid *id;
     const ag_obj *o;
     const char *path; /* of a loose object; the name of a ref */
+    const char *dir;  /* of the working tree that this HEAD belongs to */
     ag_pack *pk;
+    int what; /* for ag_refs_raw() or add_heads() */
 } one;
 
 /* what cannot be read is written down, and the rest is looked at all the same; but that memory is short is no fault of an object */
@@ -255,35 +279,47 @@ static void compare(agit *g, void *arg) { /* what it is with what is said of it,
 
 static void look_at_ref(agit *g, void *arg) {
     const one *x = (const one *)arg;
-    const uint32_t v = *ag_map_at(g, &x->k->map, x->id, 1);
-    const int type = type_of(g, x->id, v);
+    check *k = x->k;
+    const char *path = x->dir && strcmp(x->dir, g->dir) ? ag_str(g, "%s/HEAD", x->dir) : x->path, *name = ag_safe(g, path, strlen(path));
+    agit_oid id;
+    char *last = 0;
+    uint32_t v;
+    int type;
+    if (x->id) id = *x->id;
+    else if (!ag_ref_in(g, x->dir, x->path, &id, &last)) {
+        if (!ag_ref_ok(last, 1)) complain(g, k, 0, ag_str(g, "'%s' is no name of a ref", name));
+        else if (x->dir ? !ag_starts(last, "refs/heads/") : strcmp(last, x->path)) complain(g, k, 0, ag_str(g, "%s is damaged: it leads to '%s', and that is not there", name, last));
+        return; /* or it is not yet born, or gone since */
+    }
+    add_id(g, &k->left, &id);
+    if (x->dir && ag_starts(last, "refs/heads/")) return; /* it is looked at as a branch */
+    v = *ag_map_at(g, &k->map, &id, 1), type = type_of(g, &id, v);
     if (v & BROKEN) return;
-    if (!x->path) { /* HEAD; when there is no such object, follow() says it */
-        if (ag_oid_zero(x->id)) complain(g, x->k, x->id, "HEAD is all zeros"); /* but not this: add_id() leaves it out */
-        else if (type && type != AGIT_COMMIT) complain(g, x->k, x->id, "HEAD is no commit");
-    } else if (!type) complain(g, x->k, x->id, ag_str(g, "the ref '%s' names it, but there is no such object", x->path));
-    else if (type != AGIT_COMMIT && ag_starts(x->path, "refs/heads/")) complain(g, x->k, x->id, ag_str(g, "the branch '%s' is no commit", x->path));
+    if (x->dir) { /* when there is no such object, follow() says it */
+        if (ag_oid_zero(&id)) complain(g, k, &id, ag_str(g, "%s is all zeros", name)); /* but not this: add_id() leaves it out */
+        else if (type && type != AGIT_COMMIT) complain(g, k, &id, ag_str(g, "%s is no commit", name));
+    } else if (!type) complain(g, k, &id, ag_str(g, "the ref '%s' names it, but there is no such object", name));
+    else if (type != AGIT_COMMIT && ag_starts(name, "refs/heads/")) complain(g, k, &id, ag_str(g, "the branch '%s' is no commit", name));
 }
 
-static void look_at_refs(agit *g, void *arg) {
+static void look_at_refs(agit *g, void *arg) { /* each is read on its own: one that is damaged does not hide the others */
     one x = *(const one *)arg;
     size_t i, n = 0;
-    ag_ref_ent *refs = ag_refs(g, "refs/", &n);
-    if (g->bad_refs) complain(g, x.k, 0, "a ref is damaged");
-    for (i = 0; i < n; i++) x.id = &refs[i].id, x.path = refs[i].name, try_one(g, look_at_ref, &x);
+    ag_ref_ent *refs = ag_refs_raw(g, "refs/", x.what, &n);
+    for (i = 0; i < n; i++) x.id = refs[i].sym ? 0 : &refs[i].id, x.path = refs[i].name, try_one(g, look_at_ref, &x);
 }
 
-static void look_at_head(agit *g, void *arg) {
+static void look_at_heads(agit *g, void *arg) { add_heads(g, &((const one *)arg)->k->left, ((const one *)arg)->dir, ((const one *)arg)->what); }
+
+static void look_at_trees(agit *g, void *arg) {
     one x = *(const one *)arg;
-    agit_oid id;
-    char *last;
-    const int there = ag_ref(g, "HEAD", &id, &last);
-    if (ag_starts(last, "refs/heads/")) return; /* a branch was looked at above, or is not yet born */
-    if (there) x.id = &id, x.path = 0, try_one(g, look_at_ref, &x);
-    else complain(g, x.k, 0, "HEAD is damaged");
+    size_t i, n = 0;
+    char **dirs = trees(g, &n);
+    for (i = 0; i < n; i++) {
+        x.dir = dirs[i], x.path = "HEAD", try_one(g, look_at_ref, &x);
+        for (x.what = 1; x.what < 8; x.what *= 2) x.k->blind |= try_one(g, look_at_heads, &x);
+    }
 }
-
-static void find_roots(agit *g, void *arg) { roots(g, &((const one *)arg)->k->left); }
 
 void ag_cmd_fsck(agit *g, ag_args *a) {
     int opt;
@@ -316,14 +352,13 @@ void ag_cmd_fsck(agit *g, ag_args *a) {
         for (n = k.map.cap, i = 0; i < k.map.cap; i++)
             if (k.map.v[i] >> (SAID + 1)) id = k.map.k[i], x.id = &id, try_one(g, compare, &x);
     while (n != k.map.cap);
-    x.id = 0;
-    if (try_one(g, look_at_refs, &x)) dangling = 0; /* nobody knows */
-    try_one(g, look_at_head, &x);
-    if (dangling && try_one(g, find_roots, &x)) dangling = 0;
+    x.id = 0, x.what = 1;
+    if (try_one(g, look_at_refs, &x)) k.blind = 1, x.what = 2, try_one(g, look_at_refs, &x);
+    k.blind |= try_one(g, look_at_trees, &x);
     for (i = 0; i < k.left.n; i++) *ag_map_at(g, &k.map, &k.left.a[i], 1) |= USED;
     while (k.left.n) id = k.left.a[--k.left.n], x.id = &id, try_one(g, follow, &x);
     if (g->rt->json) ag_out(g, "],\"dangling\":[");
-    for (i = 0; dangling && i < k.map.cap; i++) {
+    for (i = 0; dangling && !k.blind && i < k.map.cap; i++) {
         const uint32_t v = k.map.v[i];
         if (!(v & TYPE) || v & USED) continue;
         if (!g->rt->json) ag_out(g, "dangling %s %H\n", ag_type_name((int)(v & TYPE)), &k.map.k[i]);
@@ -410,7 +445,7 @@ static void clean(agit *g, cleaning *c) {
     memset(&start, 0, sizeof start), memset(&all, 0, sizeof all);
     ag_shallow_load(g);
     ag_odb_scan(g);
-    roots(g, &start);
+    roots(g, &start, 1);
     for (i = k = 0; i < start.n; i++) /* old logs may name what is long gone */
         if (ag_has(g, &start.a[i])) start.a[k++] = start.a[i];
     ag_reach(g, start.a, k, 0, 0, 0, &all, 0, 0);
@@ -476,11 +511,12 @@ void ag_cmd_gc(agit *g, ag_args *a) {
     int opt;
     const char *prune = ag_get(g, "gc.pruneexpire");
     cleaning c;
+    ids live_ones;
     ag_file *lock;
     char *pid = ag_str(g, "%s/gc.pid", g->common);
     ag_stat st;
     int automatic = 0;
-    memset(&c, 0, sizeof c);
+    memset(&c, 0, sizeof c), memset(&live_ones, 0, sizeof live_ones);
     while ((opt = ag_next(g, a, "p=prune P=no-prune a=auto !=q,quiet .=aggressive,force")) != 0)
         switch (opt) {
         case 'p': prune = a->val ? ag_val(g, a) : 0; break;
@@ -513,6 +549,7 @@ void ag_cmd_gc(agit *g, ag_args *a) {
         const char *text = ag_str(g, "%u acuens-git", (unsigned)ag_pid());
         ag_write(g, lock, text, strlen(text));
     }
+    roots(g, &live_ones, 0); /* before anything is written */
     ag_pack_refs(g);
     if (g->precious) ag_note(g, "warning: extensions.preciousObjects is set: only the refs are packed");
     else clean(g, &c);
