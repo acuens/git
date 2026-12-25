@@ -304,7 +304,7 @@ static int changes_of(agit *g, const style *s, const ag_cm *m, int show, ag_chan
         const ag_dopt *d = &s->d;
         if (!show || !(d->stat || d->numstat || d->shortstat || d->summary || g->rt->json)) return 0;
     }
-    if (m->n_parents && !ag_cm_parse(g, m->parents[0])) ag_fail(g, AGIT_ERR_NOTFOUND, "the commit %H is missing", &m->parents[0]->id);
+    if (m->n_parents) ag_cm_must(g, m->parents[0]);
     ag_diff_trees(g, m->n_parents ? &m->parents[0]->tree : 0, &m->tree, s->specs, c);
     if (s->d.renames) ag_renames(g, c, 0, 0);
     return 1;
@@ -495,7 +495,7 @@ static int add_word(agit *g, tips *t, const char *s) { /* "a", "^a", "a..b", "a.
 
 static ag_cm *parsed(agit *g, const agit_oid *id) {
     ag_cm *c = ag_cm_get(g, id);
-    if (!ag_cm_parse(g, c)) ag_fail(g, AGIT_ERR_NOTFOUND, "the commit %H is missing", id);
+    ag_cm_must(g, c);
     return c;
 }
 
@@ -520,10 +520,8 @@ static void exclude(agit *g, const tips *t) {
         for (i = 0; i < c->n_parents; i++) {
             ag_cm *p = c->parents[i];
             if (c->flags & OUT ? p->flags & OUT : p->flags & SEEN) continue;
-            if (!ag_cm_parse(g, p)) {
-                if (c->flags & OUT) continue;
-                ag_fail(g, AGIT_ERR_NOTFOUND, "the commit %H is missing", &p->id);
-            }
+            if (!(c->flags & OUT)) ag_cm_must(g, p);
+            else if (!ag_cm_parse(g, p)) continue;
             if (p->flags & QUEUED && !(p->flags & OUT) && c->flags & OUT) live--;
             p->flags |= SEEN | (c->flags & OUT);
             if (p->flags & QUEUED) continue;
@@ -546,7 +544,7 @@ static int touches(agit *g, const ag_cm *c, ag_specs *s, int first_parent, ag_cm
         ag_cm *p = c->parents[i];
         const int in = !(p->flags & OUT);
         near += in;
-        if (!ag_cm_parse(g, p)) ag_fail(g, AGIT_ERR_NOTFOUND, "the commit %H is missing", &p->id);
+        ag_cm_must(g, p);
         if (ag_trees_differ(g, &p->tree, &c->tree, s)) {
             if (in) near_change = 1;
             else far_change = 1;
@@ -593,7 +591,7 @@ static size_t split(agit *g, const ag_args *a, int (*is_rev)(agit *g, void *ctx,
     for (i = 0; i < (a->dashdash >= 0 ? (size_t)a->dashdash : a->n_rest); i++) {
         ag_stat st;
         if (is_rev(g, ctx, a->rest[i])) continue;
-        if (a->dashdash >= 0) ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is no revision that is known here", a->rest[i]);
+        if (a->dashdash >= 0) ag_unknown(g, a->rest[i]);
         if (*a->rest[i] == ':' || strpbrk(a->rest[i], "*?[") || ag_lstat(g, ag_abs(g, a->rest[i]), &st) != AG_NONE) break;
         ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is neither a revision nor a file here; put '--' before a path that has gone", a->rest[i]);
     }
@@ -687,7 +685,7 @@ void ag_cmd_log(agit *g, ag_args *a) {
         for (i = 0; i < (only || s.first_parent ? AG_MIN(c->n_parents, 1) : c->n_parents); i++) {
             ag_cm *x = only ? only : c->parents[i];
             if (x->flags & (SHOWN_ONCE | OUT)) continue;
-            if (!ag_cm_parse(g, x)) ag_fail(g, AGIT_ERR_NOTFOUND, "the commit %H is missing", &x->id);
+            ag_cm_must(g, x);
             x->flags |= SHOWN_ONCE;
             ag_q_push(g, &q, x);
         }
@@ -726,7 +724,7 @@ void ag_cmd_show(agit *g, ag_args *a) {
         agit_oid id;
         ag_stat st;
         if (ag_rev(g, a->rest[n], &id)) continue;
-        if (a->dashdash >= 0 || !n || ag_lstat(g, ag_abs(g, a->rest[n]), &st) == AG_NONE) ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is no revision that is known here", a->rest[n]);
+        if (a->dashdash >= 0 || !n || ag_lstat(g, ag_abs(g, a->rest[n]), &st) == AG_NONE) ag_unknown(g, a->rest[n]);
         break;
     }
     memset(&specs, 0, sizeof specs);

@@ -230,7 +230,7 @@ static void trees(agit *g, walk *w, const agit_oid *a, const agit_oid *b, int de
     ag_tree ta, tb;
     const size_t n = w->path.n;
     int more_a, more_b;
-    if (depth > AGIT_MAX_TREE_DEPTH) ag_fail(g, AGIT_ERR_LIMIT, "trees are more than %u deep in each other", (unsigned)AGIT_MAX_TREE_DEPTH);
+    ag_deep(g, "trees", depth);
     ag_tick(g);
     if (a) ag_get_obj(g, a, AGIT_TREE, &oa);
     if (b) ag_get_obj(g, b, AGIT_TREE, &ob);
@@ -411,10 +411,10 @@ static void visit(agit *g, tour *t, const char *dir, int tracked, int depth) {
     char *full = *dir ? ag_wpath(g, dir) : ag_strdup(g, g->work);
     ag_name *a = ag_list(g, full, &n);
     ag_tick(g);
-    if (depth > AGIT_MAX_TREE_DEPTH) ag_fail(g, AGIT_ERR_LIMIT, "directories are more than %u deep in each other", (unsigned)AGIT_MAX_TREE_DEPTH);
+    ag_deep(g, "directories", depth);
     ag_free(full);
     for (i = 0; i < n; i++) {
-        char *path = *dir ? ag_str(g, "%s/%s", dir, a[i].name) : ag_strdup(g, a[i].name);
+        char *path = *dir ? ag_in(g, dir, a[i].name) : ag_strdup(g, a[i].name);
         const int is_dir = a[i].kind == AG_DIR;
         ag_free(a[i].name);
         if (!ag_icmp(strrchr(path, '/') ? strrchr(path, '/') + 1 : path, ".git") || a[i].kind == AG_OTHER || (tracked && ag_index_near(g, t->ix, path))) {
@@ -503,7 +503,7 @@ void ag_write_file(agit *g, ag_index *ix, ag_ignore *ig, ag_ent *e) {
     ag_obj o;
     ag_stat st;
     ag_file *f;
-    if (!ag_path_ok(g, e->path, 1)) ag_fail(g, AGIT_ERR_SECURITY, "%s is not written: a forbidden name", ag_quoted(g, e->path));
+    ag_path_must(g, e->path);
     full = ag_wpath(g, e->path);
     if (AG_IS_SUB(e->mode)) {
         make_room(g, ix, e->path);
@@ -553,7 +553,7 @@ static int has_untracked(agit *g, plan *p, const char *dir) {
     size_t n = 0, i;
     ag_name *a = ag_list(g, ag_wpath(g, dir), &n);
     for (i = 0; i < n; i++) {
-        const char *path = ag_str(g, "%s/%s", dir, a[i].name);
+        const char *path = ag_in(g, dir, a[i].name);
         if (a[i].kind == AG_DIR ? has_untracked(g, p, path) : !ag_index_near(g, p->ix, path) && !ag_ignored(g, p->ig, path, 0)) return 1;
     }
     return 0;
@@ -611,7 +611,7 @@ static void decide(agit *g, void *ctx, const ag_ent *t, ag_ent *cur) {
         }
         cur = 0;
     }
-    if (t && !ag_path_ok(g, path, 1)) ag_fail(g, AGIT_ERR_SECURITY, "%s is not written: a forbidden name", ag_quoted(g, path));
+    if (t) ag_path_must(g, path);
     if (t && cur && AG_SAME(t, cur)) {
         ag_ent *x = keep(g, p, cur);
         if (p->force && ag_changed(g, p->ig, p->ix, x, &st)) x->ext |= TO_WRITE;

@@ -185,7 +185,8 @@ static void copy_objects(agit *from, agit *to, const agit_oid *ids, size_t n, in
     ag_pack_objects(from, &w, 0, to_pack, ctx, &trailer);
 }
 
-void ag_fetch_done(agit *g, ag_fetch_in *in) {
+static void fetch_done(agit *g, void *arg) {
+    ag_fetch_in *in = (ag_fetch_in *)arg;
     agit_oid name, *a;
     size_t n = 0, i, k;
     int changed = 0;
@@ -214,6 +215,11 @@ void ag_fetch_done(agit *g, ag_fetch_in *in) {
     for (i = k = 0; i < n; i++)
         if (ag_has(g, &g->shallow->a[i])) a[k++] = g->shallow->a[i];
     ag_shallow_save(g, a, k);
+}
+
+void ag_fetch_done(agit *g, ag_fetch_in *in) {
+    const int code = ag_try(g, fetch_done, in, 0);
+    if (code) ag_shallow_free(g), ag_rethrow(g, code); /* what holds is in the file */
 }
 
 /* ------------------------------------------------------------------ fetch */
@@ -1149,7 +1155,7 @@ void ag_cmd_clone(agit *g, ag_args *a) {
         ag_repo_close(g);
         in = ag_list(g, c.root, &n);
         while (n--) {
-            char *p = ag_str(g, "%s/%s", c.root, in[n].name);
+            char *p = ag_in(g, c.root, in[n].name);
             if (in[n].kind == AG_DIR) ag_rmtree(g, p);
             else ag_unlink(g, p);
         }

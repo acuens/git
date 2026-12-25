@@ -31,7 +31,7 @@ static int state(agit *g, const char *name) { /* .git/MERGE_HEAD and the like */
 
 static void end_merge(agit *g, int now) { /* 0: only whether these files are what they should be */
     const char *name;
-    AG_EACH(name, "MERGE_HEAD\0MERGE_MSG\0MERGE_MODE\0AUTO_MERGE\0SQUASH_MSG\0CHERRY_PICK_HEAD\0REVERT_HEAD\0") now ? ag_unlink(g, ag_str(g, "%s/%s", g->dir, name)) : state(g, name);
+    AG_EACH(name, "MERGE_HEAD\0MERGE_MSG\0MERGE_MODE\0AUTO_MERGE\0SQUASH_MSG\0CHERRY_PICK_HEAD\0REVERT_HEAD\0") now ? ag_unlink(g, ag_in(g, g->dir, name)) : state(g, name);
 }
 
 static void put_line(agit *g, ag_buf *b, const agit_oid *id) { /* the first line of a commit's message */
@@ -677,11 +677,10 @@ void ag_print_summary(agit *g, const agit_oid *from, const agit_oid *to, int sta
 }
 
 static void warn_hooks(agit *g) {
-    const char *path = ag_get(g, "core.hookspath"), *name;
+    const char *at = ag_get(g, "core.hookspath"), *path = at ? ag_abs(g, ag_join(g, g->work ? g->work : g->dir, ag_expand(g, at))) : ag_own(g, g->common, "hooks"), *name;
     ag_stat st;
-    path = path ? ag_abs(g, ag_join(g, g->work ? g->work : g->dir, ag_expand(g, path))) : ag_str(g, "%s/hooks", g->common);
     AG_EACH(name, "pre-commit\0prepare-commit-msg\0commit-msg\0post-commit\0")
-        if (ag_stat_follow(g, ag_str(g, "%s/%s", path, name), &st) == AG_FILE && (AG_WIN || st.exec)) ag_note(g, "warning: the hook '%s' is not run by this program", name);
+        if ((at ? ag_stat_follow : ag_lstat)(g, ag_in(g, path, name), &st) == AG_FILE && (AG_WIN || st.exec)) ag_note(g, "warning: the hook '%s' is not run by this program", name);
 }
 
 static char *redate(agit *g, const char *ident, ag_time t) { /* another time for "Name <mail> time zone" */
@@ -979,7 +978,7 @@ static size_t restore(agit *g, ag_index *ix, const agit_oid *tree, ag_specs *s, 
     ag_specs_check(g, s);
     if (!t.n && !gone.n) ag_fail(g, AGIT_ERR_NOTFOUND, "no file matches");
     for (i = 0; i < t.n && work; i++)
-        if (!ag_path_ok(g, t.a[i].path, 1)) ag_fail(g, AGIT_ERR_SECURITY, "%s is not written: a forbidden name", ag_quoted(g, t.a[i].path));
+        ag_path_must(g, t.a[i].path);
     for (i = 0; i < gone.n; i++) {
         if (work) ag_remove_file(g, ix, gone.a[i]);
         if (staged) ag_index_remove(ix, gone.a[i]);
@@ -1053,7 +1052,7 @@ void ag_cmd_checkout(agit *g, ag_args *a) {
         }
         skip = 1;
     } else if (a->dashdash == 1) {
-        ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is no revision that is known here", to);
+        ag_unknown(g, to);
     } else {
         char *remote = to && a->n_rest == 1 ? remote_branch(g, to) : 0;
         if (remote && ag_stat_follow(g, ag_abs(g, to), &st) == AG_NONE) { /* the branch of a remote: a local one that follows it */

@@ -65,6 +65,12 @@ static void forget_packs(ag_odb *d) {
     d->scanned = 0;
 }
 
+void ag_odb_shut(agit *g) {
+    size_t i;
+    forget_packs(g->odb);
+    for (i = 0; i < 256; i++) g->odb->loose[i].read = 0;
+}
+
 void ag_odb_free(agit *g) {
     ag_odb *d = g->odb;
     size_t i;
@@ -249,7 +255,7 @@ int ag_find(agit *g, const agit_oid *id, ag_obj *o) {
 void ag_get_obj(agit *g, const agit_oid *id, int type, ag_obj *o) {
     if (!ag_find(g, id, o)) {
         ag_odb_rescan(g); /* another process may have packed it */
-        if (!ag_find(g, id, o)) ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", id);
+        if (!ag_find(g, id, o)) ag_lost(g, id);
     }
     if (type && o->type != type) ag_fail(g, AGIT_ERR_CORRUPT, "the object %H is a %s, not a %s", id, ag_type_name(o->type), ag_type_name(type));
 }
@@ -315,7 +321,7 @@ static int each_in(agit *g, size_t at, unsigned first, int (*fn)(agit *g, void *
         if (!rc && a[i].kind == AG_FILE && strlen(a[i].name) == 38) {
             memcpy(hex, sub + strlen(sub) - 2, 2), memcpy(hex + 2, a[i].name, 39);
             if (ag_oid_hex(hex, &id)) {
-                char *path = ag_str(g, "%s/%s", sub, a[i].name);
+                char *path = ag_in(g, sub, a[i].name);
                 rc = fn(g, ctx, &id, path);
                 ag_free(path);
             }

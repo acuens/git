@@ -3540,6 +3540,195 @@ static void all_behind_links(void) { /* every other file in .git: when it is a l
     done(&t);
 }
 
+static void copy(const char *from, const char *to) {
+    tree t = {0};
+    size_t i;
+    walk(&t, from, 1);
+    for (i = 0; i < t.n; i++)
+        if (t.a[i].kind == AG_DIR) ag_mkdirs(U, P("%s%s", to, t.a[i].path + strlen(from)));
+        else put(P("%s%s", to, t.a[i].path + strlen(from)), t.a[i].p, t.a[i].n);
+}
+
+static void common_behind_links(void) { /* what is in a .git directory is not reached through a link: not by commondir, and not on the way to it */
+    static const struct {
+        const char *git, *common, *copy, *link; /* where .git and commondir lead to (%s: the directory of all of these), what is made a repository, and what is a link then */
+    } ways[] = {{"r/.git", "sub_common", "r/.git/sub_common", "r/.git/sub_common"},
+                {"r/.git", "%s/r/.git/sub_common", "r/.git/sub_common", "r/.git/sub_common"},
+                {"r/.git", "a/../sub/./b/c", "r/.git/sub/b/c", "r/.git/sub"},
+                {"r/.git", "sub/b/c", "r/.git/sub/b/c", "r/.git/sub/b"},
+                {"r/.git/worktrees/w", "../../sub_common", "r/.git/sub_common", "r/.git/sub_common"},
+                {"r/.git/worktrees/w", "sub", "r/.git/worktrees/w/sub", "r/.git/worktrees/w/sub"},
+                {"r/.git/worktrees/w", "%s/other/.git", 0, "r/.git/worktrees"},
+                {"r/.git/worktrees/sub/w", "%s/other/.git", 0, "r/.git/worktrees"},
+                {"r/.git/worktrees/sub/w", "%s/other/.git", 0, "r/.git/worktrees/sub"},
+                {"r/.git/worktrees/sub/w", "../../..", 0, "r/.git/worktrees"},
+                {"r/.git/worktrees/a/b/c/w", "../../../../..", 0, "r/.git/worktrees/a/b"},
+                {"r/.git/worktrees/w", "%s/other/.git/sub_common", "other/.git/sub_common", "other/.git/sub_common"},
+                {"r/.git/modules/a/b", 0, "r/.git/modules/a/b", "r/.git/modules"},
+                {"x.git/worktrees/sub/w", "%s/other/.git", "x.git", "x.git/worktrees"},
+                {"x.git/worktrees/w", "../..", "x.git", "x.git/worktrees"},
+                {"bare/worktrees/sub/w", "../../..", "bare", "bare/worktrees"},
+                {"bare", "sub_common", "bare/sub_common", "bare/sub_common"}};
+    static const char *const lines[] = {"log -1", "status", "fsck --strict", "--json fsck --strict", "gc --prune=now", "config a.b c", "branch new", "add -A", "commit --allow-empty -m x", 0};
+    const char *all = P("%s/r8-p0-01", W), *v = P("%s/v", all), *to = P("%s/out/t", all), *git, *file;
+    const int links = ag_symlink(U, "nowhere", P("%s/link7", W)); /* not on Windows, when this user may not make them: interop_parity.py has junctions */
+    tree fresh = {0}, was = {0};
+    agit *g;
+    size_t i;
+    int k;
+    CHECK(!in(W, 0, P("init -b main %s/other", all))), puts_to(P("%s/other/a", all), "a\n"), CHECK(!in(P("%s/other", all), 0, "add -A") && !in(P("%s/other", all), 0, "commit -m x"));
+    copy(P("%s/other", all), P("%s/r", all)), walk(&fresh, all, 1);
+    for (i = 0; i < AG_COUNT(ways); i++) {
+        git = P("%s/%s", all, ways[i].git), file = P("%s/%s", all, ways[i].link), now_at = P("%s, commondir %s, %s is a link", ways[i].git, ways[i].common ? ways[i].common : "none", ways[i].link);
+        if (ways[i].copy) copy(P("%s/other/.git", all), P("%s/%s", all, ways[i].copy));
+        if (ways[i].common) puts_to(P("%s/HEAD", git), "ref: refs/heads/main\n"), puts_to(P("%s/commondir", git), P(P("%s\n", ways[i].common), all));
+        puts_to(P("%s/.git", v), P("gitdir: %s\n", git)), CHECK(!in(v, 0, "log -1"));
+        if (links) {
+            lead_away(file, to), was.n = 0, walk(&was, all, 1);
+            for (k = 0; lines[k]; k++) CHECK(refused(v, lines[k], file) && as_it_was(all, &was));
+            if (agit_new(&g)) exit(3);
+            CODE(AGIT_ERR_SECURITY, agit_open(g, v)), CHECK(!g->dir && !g->common), agit_free(g);
+        }
+        restore(all, &fresh);
+    }
+    now_at = "a commondir with nothing in it", puts_to(P("%s/r/.git/commondir", all), ""), CHECK(!in(P("%s/r", all), 0, "log -1")), restore(all, &fresh);
+    if (!links) return;
+    now_at = "links that are not in a .git directory";
+    git = P("%s/r/.git/worktrees/w", all), puts_to(P("%s/HEAD", git), "ref: refs/heads/main\n"), puts_to(P("%s/commondir", git), "../..\n");
+    CHECK(ag_symlink(U, P("%s/r", all), P("%s/l", all)) && (ag_mkdirs(U, P("%s/foo.git", all)), ag_symlink(U, P("%s/r", all), P("%s/foo.git/l", all))));
+    CHECK(!in(P("%s/l", all), 0, "status") && !in(P("%s/foo.git/l", all), 0, "status")), puts_to(P("%s/.git", v), P("gitdir: %s/l/.git/worktrees/w\n", all)), CHECK(!in(v, 0, "log -1"));
+    puts_to(P("%s/commondir", git), P("%s/l/.git\n", all)), CHECK(!in(v, 0, "log -1")), puts_to(P("%s/commondir", git), "../..\n");
+    lead_away(P("%s/r/.git", all), to), CHECK(!in(P("%s/r", all), 0, "gc") && !in(v, 0, "log -1") && !in(v, 0, "gc"));
+}
+
+static const char *new_pack(const char *dir, const tree *was, const char *ends) {
+    tree t = {0};
+    size_t i, k;
+    walk(&t, P("%s/.git/objects/pack", dir), 0);
+    for (i = 0; i < t.n; i++) {
+        for (k = 0; k < was->n && strcmp(was->a[k].path, t.a[i].path); k++) {}
+        if (k == was->n && ag_ends(t.a[i].path, ends)) return t.a[i].path;
+    }
+    return 0;
+}
+
+static void after_a_failed_gc(void) { /* the same handle goes on, whatever has failed */
+    const char *dir = P("%s/r8-p1-01", W);
+    agit_oid head, side, id;
+    tree fresh = {0};
+    int64_t n, total;
+    int io, packed, rc, type;
+    size_t len;
+    uint8_t *p;
+    agit *g;
+    add_side(dir, &side);
+    CHECK(!in(dir, 0, "gc") && !in(dir, 0, "commit --allow-empty -m y")), g = opened(dir), CODE(0, agit_rev_parse(g, "HEAD", &head)), CODE(0, agit_write(g, AGIT_BLOB, "nobody has this", 15, &id)), agit_free(g);
+    walk(&fresh, dir, 1);
+    for (io = 0; io < 2; io++) { /* one file of a pack without the other is not the pack */
+        const char *file;
+        now_at = io ? "an index is left" : "a pack without an index is left", CHECK(!in(dir, 0, "gc --prune=now")), file = new_pack(dir, &fresh, io ? ".idx" : ".pack");
+        if (!CHECK(file != 0)) return;
+        p = (uint8_t *)ag_slurp(U, file, 1 << 28, &len), restore(dir, &fresh), put(file, p, len), CHECK(!in(dir, 0, "gc --prune=now") && !in(dir, 0, "fsck --strict") && new_pack(dir, &fresh, ".idx") && new_pack(dir, &fresh, ".pack")), restore(dir, &fresh);
+    }
+    for (io = 0; io < 2; io++) {
+        g = opened(dir), ag_test_fail_at(-1, -1), CHECK(!cmd(g, 0, "gc --prune=now")), total = ag_test_count(io), agit_free(g), restore(dir, &fresh);
+        for (n = total - 1, packed = 1; n >= 0; n -= !packed ? 1 + total / 24 : AG_WIN && !io ? 11 : 1) { /* from the end: each one until the new pack is not there yet, then some */
+            now_at = P("gc, %s %l of %l fails", io ? "write" : "allocation", n, total), g = opened(dir);
+            ag_test_fail_at(io ? -1 : n, io ? n : -1), rc = cmd(g, 0, "gc --prune=now"), ag_test_fail_at(-1, -1), p = 0, packed = new_pack(dir, &fresh, ".pack") != 0;
+            CHECK((rc == 1) == (*agit_error(g) != 0) && g->odb && g->odb->n_dirs == 1 && g->odb->dirs[0]);
+            CHECK(agit_exists(g, &head) && agit_exists(g, &side) && !agit_read(g, &head, &type, &p, &len) && type == AGIT_COMMIT), agit_release(p);
+            CHECK(!agit_write(g, AGIT_BLOB, "written behind it", 17, &id) && agit_exists(g, &id));
+            CHECK(!cmd(g, 0, "gc") && !cmd(g, 0, "fsck --strict")), agit_free(g), restore(dir, &fresh);
+        }
+    }
+}
+
+static void load_again(agit *g, void *arg) {
+    (void)arg;
+    ag_cfg_load(g);
+}
+
+static void after_a_failed_read(void) { /* what was read in part is not kept, and what is read is all of a line */
+    static const struct {
+        const char *text; /* %H: HEAD */
+        size_t n;         /* of what is behind it, when there is a zero in that */
+        int bad;
+    } ways[] = {{"%H\n", 0, 0}, {"%H", 0, 0}, {"%H\r\n", 0, 0}, {"%H\n%H\n", 0, 0}, {"%H\nBAD_SHALLOW\n", 0, 1}, {"%H garbage\n", 0, 1}, {"%Hgarbage\n", 0, 1}, {"%Ha\n", 0, 1}, {"%H \n", 0, 1}, {"%H\r\r\n", 0, 1}, {"%H\n\n", 0, 1},
+                {"\n%H\n", 0, 1}, {"%H\n\r\n", 0, 1}, {"\r\n", 0, 1}, {"%H\n%H garbage", 0, 1}, {"7777777\n", 0, 1}, {"%H\n777777777777777777777777777777777777777\n", 0, 1}, {"%H\n777777777777777777777777777777777777777\r\n", 0, 1}, {"%H", 9, 1}, {"%H\n", 9, 1}};
+    const char *dir = P("%s/r8-p1-02", W), *file = P("%s/.git/shallow", dir), *config = P("%s/.git/config", dir), *user = P("%s/.gitconfig", W);
+    agit_oid head, side, parent, id;
+    tree fresh = {0};
+    agit *g;
+    size_t i;
+    char *s;
+    int64_t n;
+    int k, more, rc;
+    add_side(dir, &side), g = opened(dir), CODE(0, agit_rev_parse(g, "HEAD", &head)), CODE(0, agit_rev_parse(g, "HEAD~1", &parent)), agit_free(g), walk(&fresh, dir, 1);
+    for (i = 0; i < AG_COUNT(ways); i++) {
+        const char *text = P(ways[i].text, &head, &head);
+        char *raw = (char *)ag_zalloc(U, strlen(text) + ways[i].n + 1);
+        memcpy(raw, text, strlen(text));
+        if (ways[i].n) memcpy(raw + strlen(text), "\0garbage\n", ways[i].n);
+        now_at = P("shallow, case %d: %s", (int)i, text), g = opened(dir), put(file, raw, strlen(text) + ways[i].n);
+        CODE(ways[i].bad ? AGIT_ERR_CORRUPT : AGIT_ERR_NOTFOUND, agit_rev_parse(g, "HEAD~1", &id)), CHECK(ways[i].bad == (g->shallow == 0));
+        if (ways[i].bad) {
+            CODE(AGIT_ERR_CORRUPT, agit_rev_parse(g, "HEAD~1", &id)), CHECK(strstr(agit_error(g), "/shallow' is damaged") && in(dir, 0, "fsck --strict") == 1 && in(dir, 0, "log") == 1 && gc_refuses(dir, dir));
+            ag_unlink(U, file), CODE(0, agit_rev_parse(g, "HEAD~1", &id)), CHECK(ag_oid_eq(&id, &parent) && !cmd(g, 0, "commit --amend --allow-empty -m z")), CODE(0, agit_rev_parse(g, "HEAD~1", &id)), CHECK(ag_oid_eq(&id, &parent));
+        } else CHECK(!in(dir, 0, "fsck --strict") && !in(dir, 0, "log"));
+        agit_free(g), restore(dir, &fresh);
+    }
+    for (k = 0; k < 2; k++)
+        for (n = 0, more = 1; more; n++) {
+            now_at = P("%s, allocation %l fails", k ? "shallow" : "not shallow", n), g = opened(dir);
+            if (k) puts_to(file, P("%H\n%H\n", &side, &head));
+            ag_test_fail_at(n, -1), rc = agit_rev_parse(g, "HEAD~1", &id), more = ag_test_count(0) > n, ag_test_fail_at(-1, -1);
+            CHECK(rc == AGIT_ERR_NOMEM || rc == (k ? AGIT_ERR_NOTFOUND : 0)), CODE(k ? AGIT_ERR_NOTFOUND : 0, agit_rev_parse(g, "HEAD~1", &id)), CHECK(g->shallow && g->shallow->n == (k ? 2u : 0u)), agit_free(g);
+        }
+    restore(dir, &fresh), now_at = "a configuration that is damaged behind what is right", puts_to(user, "[a]\n\tb = half\n[c\n");
+    if (agit_new(&g)) exit(3);
+    CHECK(agit_config_get(g, "a.b", &s) < 0 && !g->cfg && agit_init(g, P("%s.new", dir), 0, 0) < 0 && !g->cfg), puts_to(user, P("%s[a]\n\tb = whole\n", REPO_CONFIG));
+    CODE(0, agit_config_get(g, "a.b", &s)), CHECK(!strcmp(s, "whole")), agit_release(s), agit_free(g), puts_to(user, REPO_CONFIG);
+    for (n = 0, more = 1; more; n++) { /* what was read before is there again */
+        const ag_cfg *was;
+        now_at = P("config a.b c, allocation %l fails", n), puts_to(config, "[a]\n\tb = old\n"), g = opened(dir), was = g->cfg;
+        ag_test_fail_at(n, -1), rc = ag_try(g, load_again, 0, 1), more = ag_test_count(0) > n, ag_test_fail_at(-1, -1);
+        CHECK(rc ? rc == AGIT_ERR_NOMEM && g->cfg == was : g->cfg != was), CODE(0, agit_config_get(g, "a.b", &s)), CHECK(!strcmp(s, "old")), agit_release(s), agit_free(g);
+    }
+    restore(dir, &fresh);
+#ifndef AGIT_NO_NET
+    {
+        const char *from = P("%s.from", dir), *line = P("fetch --depth 1 %s main", from); /* HEAD would have no parent then */
+        int64_t total;
+        add_side(from, &side), CHECK(!in(W, 0, P("clone %s %s.to", from, dir))), dir = P("%s.to", dir), file = P("%s/.git/shallow", dir), fresh.n = 0, walk(&fresh, dir, 1);
+        for (k = 0; k < 2; k++) {
+            g = opened(dir), ag_test_fail_at(-1, -1), CHECK(!cmd(g, 0, line) && has(file)), total = ag_test_count(k), CODE(AGIT_ERR_NOTFOUND, agit_rev_parse(g, "HEAD~1", &id)), agit_free(g), restore(dir, &fresh);
+            for (n = total - 1; n > total / 2; n -= k ? 1 : 1 + total / 70) {
+                now_at = P("fetch --depth, %s %l of %l fails", k ? "write" : "allocation", n, total), g = opened(dir);
+                ag_test_fail_at(k ? -1 : n, k ? n : -1), rc = cmd(g, 0, line), ag_test_fail_at(-1, -1);
+                CHECK((rc == 1) == (*agit_error(g) != 0)), CODE(has(file) ? AGIT_ERR_NOTFOUND : 0, agit_rev_parse(g, "HEAD~1", &id)), agit_free(g), restore(dir, &fresh);
+            }
+        }
+    }
+#endif
+}
+
+static void hooks_behind_links(void) { /* nobody is told what is behind a link, unless core.hookspath says so */
+    static const char *const commit = "commit --allow-empty -m x";
+    const char *dir = P("%s/r8-p2-01", W), *own = P("%s/.git/hooks", dir), *out = P("%s/r8-p2-01.out", W), *to = P("%s/x", out);
+    agit_oid side;
+    tree fresh = {0}, theirs = {0};
+    text t = {0};
+    add_side(dir, &side), ag_mkdirs(U, own), walk(&fresh, dir, 1);
+    now_at = "a hook", ag_close(ag_open(U, P("%s/pre-commit", own), AG_CREATE, 1)), CHECK(!in(dir, &t, commit) && strstr(t.p, "the hook 'pre-commit' is not run")), CHECK(!in(dir, &t, "commit --no-verify --allow-empty -m x") && !strstr(t.p, "hook"));
+    if (!ag_symlink(U, "nowhere", P("%s/link8", W))) return; /* Windows, when this user may not make links: interop_parity.py has junctions */
+    now_at = "a hook is a link", lead_away(P("%s/pre-commit", own), to), CHECK(!in(dir, &t, commit) && !strstr(t.p, "hook"));
+    now_at = "hooks/ is a link", ag_rmtree(U, own), ag_mkdirs(U, own), ag_close(ag_open(U, P("%s/pre-commit", own), AG_CREATE, 1)), lead_away(own, to), walk(&theirs, out, 1);
+    CHECK(refused(dir, commit, own) && in(dir, &t, commit) == 1 && !strstr(t.p, "pre-commit") && as_it_was(out, &theirs) && !in(dir, &t, "commit --no-verify --allow-empty -m x") && !strstr(t.p, "hook"));
+    now_at = "core.hookspath names it", CHECK(!in(dir, 0, P("config core.hookspath %s", own)) && !in(dir, &t, commit) && strstr(t.p, "the hook 'pre-commit' is not run") && as_it_was(out, &theirs));
+    ag_unlink(U, own), ag_mkdirs(U, own), CHECK(!!ag_symlink(U, P("%s/pre-commit", to), P("%s/commit-msg", own)) && !in(dir, &t, commit) && strstr(t.p, "the hook 'commit-msg' is not run"));
+    restore(dir, &fresh), done(&t);
+}
+
 static const struct part {
     const char *name;
     void (*fn)(void);
@@ -3554,7 +3743,7 @@ static const struct part {
              {"b-p2-01", cut_answers},
 #endif
              {"b-p2-02", used_again}, {"b-p2-03", odd_values},
-             {"a-r1-p0-1", own_trees}, {"a-r1-p0-2", false_trees}, {"a-r1-p1-1", false_types}, {"r2-p1-01", only_commits}, {"r2-p1-02", fsck_of_head}, {"r2-p2-01", false_skips}, {"r3-p1-01", amend_where_cut}, {"r3-p1-02", merge_heads}, {"r3-p1-03", damaged_heads}, {"r4-p1-01", gc_must_know}, {"r4-p1-02", every_ref}, {"r5-p0-01", refs_behind_links}, {"r5-p1-01", refs_of_each_tree}, {"r5-p1-02", what_files_hide}, {"r6-p0-01", files_behind_links}, {"r6-p1-01", refs_into_a_tree}, {"r6-p1-02", heads_behind_links}, {"r7-p0-01", objects_behind_links}, {"r7-p1-01", logs_behind_links}, {"r7-p1-02", all_behind_links},
+             {"a-r1-p0-1", own_trees}, {"a-r1-p0-2", false_trees}, {"a-r1-p1-1", false_types}, {"r2-p1-01", only_commits}, {"r2-p1-02", fsck_of_head}, {"r2-p2-01", false_skips}, {"r3-p1-01", amend_where_cut}, {"r3-p1-02", merge_heads}, {"r3-p1-03", damaged_heads}, {"r4-p1-01", gc_must_know}, {"r4-p1-02", every_ref}, {"r5-p0-01", refs_behind_links}, {"r5-p1-01", refs_of_each_tree}, {"r5-p1-02", what_files_hide}, {"r6-p0-01", files_behind_links}, {"r6-p1-01", refs_into_a_tree}, {"r6-p1-02", heads_behind_links}, {"r7-p0-01", objects_behind_links}, {"r7-p1-01", logs_behind_links}, {"r7-p1-02", all_behind_links}, {"r8-p0-01", common_behind_links}, {"r8-p1-01", after_a_failed_gc}, {"r8-p1-02", after_a_failed_read}, {"r8-p2-01", hooks_behind_links},
              {"sweep-api", sweep_api}, {"sweep-writes", sweep_writes}, {"sweep-memory", sweep_memory}};
 
 typedef struct wish {

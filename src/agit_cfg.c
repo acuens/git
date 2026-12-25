@@ -202,7 +202,7 @@ static int condition(agit *g, const char *c, const char *file) {
         icase = c[6] == '/' || g->icase;
         c = strchr(c, ':') + 1;
         subject = g->dir;
-        pat = c[0] == '.' && c[1] == '/' ? ag_str(g, "%s/%s", dir_of(g, file), c + 2) : ag_expand(g, c);
+        pat = c[0] == '.' && c[1] == '/' ? ag_in(g, dir_of(g, file), c + 2) : ag_expand(g, c);
         if (ag_is_abs(pat)) {
             t = ag_abs(g, pat);
             if (ag_ends(pat, "/")) t = ag_str(g, "%s/", t);
@@ -295,13 +295,13 @@ static void load(agit *g, void *arg) {
 }
 
 void ag_cfg_load(agit *g) {
-    ag_cfg *c = AG_NEW(g, ag_cfg);
+    ag_cfg *c = AG_NEW(g, ag_cfg), *old = g->cfg;
     int code;
     ag_keep(g, c);
-    c->old = g->cfg;
     g->cfg = c;
     code = ag_try(g, load, 0, 1);
-    if (code) ag_rethrow(g, code);
+    if (code) ag_cfg_free(g), g->cfg = old, ag_rethrow(g, code); /* half of it is none */
+    c->old = old;
 }
 
 void ag_cfg_free(agit *g) {

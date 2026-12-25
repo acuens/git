@@ -149,6 +149,10 @@ void ag_fail(agit *g, int code, const char *fmt, ...) {
     longjmp(rt->top->jb, 1);
 }
 
+void ag_damaged(agit *g, const char *path) { ag_fail(g, AGIT_ERR_CORRUPT, "'%s' is damaged", path); }
+void ag_lost(agit *g, const agit_oid *id) { ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", id); }
+void ag_unknown(agit *g, const char *rev) { ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is no revision that is known here", rev); }
+
 void ag_rethrow(agit *g, int code) {
     g->rt->code = code;
     longjmp(g->rt->top->jb, 1);

@@ -67,7 +67,7 @@ ag_name *ag_trees(agit *g, size_t *n) {
     a[k].name = g->common, a[k++].kind = AG_DIR;
     if (link) a[k].name = dir, a[k++].kind = AG_LINK;
     for (i = 0; w && i < *n; i++)
-        if (w[i].kind == AG_DIR || w[i].kind == AG_LINK) a[k].name = ag_str(g, "%s/%s", dir, w[i].name), a[k++].kind = w[i].kind;
+        if (w[i].kind == AG_DIR || w[i].kind == AG_LINK) a[k].name = ag_in(g, dir, w[i].name), a[k++].kind = w[i].kind;
     *n = k;
     return a;
 }
@@ -82,7 +82,7 @@ static ag_ref_ent *live_refs(agit *g, ids *l, const char *dir, int raw, size_t *
     ag_ref_ent *a = ag_refs_raw(g, dir, "refs/", raw, n);
     if (g->bad_refs) ag_fail(g, AGIT_ERR_CORRUPT, "a ref is damaged, fsck says which: nothing is removed");
     for (i = 0; i < *n; i++)
-        if (*dir || !a[i].sym) live(g, l, *dir ? ag_str(g, "%s/%s", dir, a[i].name) : a[i].name, &a[i].id);
+        if (*dir || !a[i].sym) live(g, l, *dir ? ag_in(g, dir, a[i].name) : a[i].name, &a[i].id);
     return a;
 }
 
@@ -296,7 +296,7 @@ static void compare(agit *g, void *arg) { /* what it is with what is said of it,
 static void look_at_ref(agit *g, void *arg) {
     const one *x = (const one *)arg;
     check *k = x->k;
-    const char *path = x->dir && strcmp(x->dir, g->dir) ? ag_str(g, "%s/%s", x->dir, x->path) : x->path, *name = ag_safe(g, path, strlen(path));
+    const char *path = x->dir && strcmp(x->dir, g->dir) ? ag_in(g, x->dir, x->path) : x->path, *name = ag_safe(g, path, strlen(path));
     const int head = !strcmp(x->path, "HEAD");
     agit_oid id;
     char *last = 0;
@@ -448,7 +448,7 @@ static void remove_temporary(agit *g, const char *dir, int64_t expire) {
     size_t n = 0, i;
     ag_name *a = ag_list(g, dir, &n);
     for (i = 0; i < n; i++) {
-        const char *path = ag_str(g, "%s/%s", dir, a[i].name);
+        const char *path = ag_in(g, dir, a[i].name);
         ag_stat st;
         if (a[i].kind == AG_FILE && ag_starts(a[i].name, "tmp_") && ag_lstat(g, path, &st) == AG_FILE && st.mtime < expire) ag_unlink(g, path);
     }
@@ -482,7 +482,7 @@ static void clean(agit *g, cleaning *c) {
             uint32_t at;
             for (pk = g->odb->packs; pk && !ag_pack_find(pk, &all.a[i].id, &at); pk = pk->next) {}
             if (pk || ag_lstat(g, path = ag_loose_path(g, objects, &all.a[i].id), &st) == AG_FILE) ag_want_add(g, &c->used, &all.a[i].id, all.a[i].hint);
-            else if (g->odb->n_dirs < 2) ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", &all.a[i].id);
+            else if (g->odb->n_dirs < 2) ag_lost(g, &all.a[i].id);
             ag_free(path);
         }
     }
@@ -507,8 +507,8 @@ static void clean(agit *g, cleaning *c) {
     c->new_pack[1] = write_pack(g, &c->old);
     if (c->new_pack[1]) ag_utime(g, ag_str(g, "%s.pack", c->new_pack[1]), c->old_time);
     c->used.seen = all.seen;
-    ag_odb_free(g); /* closes the files */
-    ag_odb_open(g); /* fails when objects/ or objects/info is a link */
+    ag_odb_shut(g); /* the old packs are closed before they are removed */
+    ag_own(g, g->common, "objects/info");
     ag_unlink(g, ag_str(g, "%s/pack/multi-pack-index", objects = g->odb->dirs[0]));
     for (i = 0; i < n_old; i++) {
         if ((c->new_pack[0] && !strcmp(old[i], c->new_pack[0])) || (c->new_pack[1] && !strcmp(old[i], c->new_pack[1]))) continue;

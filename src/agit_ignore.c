@@ -216,7 +216,7 @@ static char *read_in_tree(agit *g, const ag_ignore *ig, const char *dir, const c
             if (!e || !AG_IS_REG(e->mode) || !ag_find(g, &e->id, &o) || o.type != AGIT_BLOB || o.n > 1 << 24) continue;
             text = (char *)o.p;
         } else if (g->work && (turn == 0 || attrs) && !(attrs && ig->index_first > 1)) {
-            file = ag_str(g, "%s/%s", g->work, path);
+            file = ag_in(g, g->work, path);
             if (ag_lstat(g, file, &st) == AG_FILE) text = ag_slurp(g, file, 1 << 24, 0); /* a link is not followed */
             ag_free(file);
         }

@@ -268,29 +268,32 @@ int ag_rev(agit *g, const char *spec, agit_oid *id) {
 }
 
 void ag_rev_must(agit *g, const char *spec, int type, agit_oid *id) {
-    if (!ag_rev(g, spec, id)) ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is no revision that is known here", spec);
+    if (!ag_rev(g, spec, id)) ag_unknown(g, spec);
     if (type && !ag_peel(g, id, type, id)) ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is no %s", spec, ag_type_name(type));
 }
 
 /* ------------------------------------------------------------------ shallow */
 
-void ag_shallow_load(agit *g) {
-    char *text = ag_slurp_own(g, g->common, "shallow", 1 << 26, 0), *s;
-    size_t cap = 0, n;
+void ag_shallow_free(agit *g) {
     if (g->shallow) ag_free(g->shallow->a), ag_free(g->shallow);
     g->shallow = 0;
-    g->shallow = AG_NEW(g, struct ag_shallow);
-    ag_keep(g, g->shallow);
-    for (s = text; s && *s; s += n + (s[n] == '\n')) {
+}
+
+void ag_shallow_load(agit *g) {
+    size_t cap = 0, n, size = 0;
+    char *text = ag_slurp_own(g, g->common, "shallow", 1 << 26, &size), *s;
+    struct ag_shallow *sh = AG_NEW(g, struct ag_shallow);
+    for (s = text; s && s < text + size; s += n + (s[n] == '\n')) {
         agit_oid id;
         n = strcspn(s, "\n");
-        if (!n) continue;
-        if (n < 40 || !ag_oid_hex(s, &id)) ag_fail(g, AGIT_ERR_CORRUPT, "'%s' is damaged", ag_own(g, g->common, "shallow"));
-        AG_ROOM(g, g->shallow->a, g->shallow->n, cap, agit_oid);
-        ag_keep(g, g->shallow->a);
-        g->shallow->a[g->shallow->n++] = id;
+        if (n != (n && s[n - 1] == '\r' ? 41 : 40) || !ag_oid_hex(s, &id)) ag_damaged(g, ag_own(g, g->common, "shallow"));
+        AG_ROOM(g, sh->a, sh->n, cap, agit_oid);
+        sh->a[sh->n++] = id;
     }
     ag_free(text);
+    ag_shallow_free(g);
+    ag_keep(g, sh->a), ag_keep(g, sh);
+    g->shallow = sh; /* all of it, or nothing has changed */
 }
 
 int ag_is_shallow(agit *g, const agit_oid *id) {
@@ -309,13 +312,13 @@ void ag_shallow_save(agit *g, agit_oid *a, size_t n) {
     if (n) ag_spit(g, file, b.p, b.n);
     else ag_unlink(g, file);
     ag_free(b.p), ag_free(file);
-    ag_shallow_load(g);
     if (g->commits) { /* what was read has other parents now */
         for (i = 0; i < g->commits->n; i++) {
             ag_free(g->commits->a[i]->parents);
             g->commits->a[i]->parents = 0, g->commits->a[i]->n_parents = 0, g->commits->a[i]->parsed = 0;
         }
     }
+    ag_shallow_load(g);
 }
 
 /* ------------------------------------------------------------------ commits in walks */
@@ -363,6 +366,10 @@ int ag_cm_parse(agit *g, ag_cm *c) {
     ag_free(x.parents), ag_free(o.p);
     ag_tick(g);
     return 1;
+}
+
+void ag_cm_must(agit *g, ag_cm *c) {
+    if (!ag_cm_parse(g, c)) ag_fail(g, AGIT_ERR_NOTFOUND, "the commit %H is missing", &c->id);
 }
 
 void ag_cm_reset(agit *g) {
@@ -499,7 +506,7 @@ static void add_tree(agit *g, reach *r, const agit_oid *id, uint32_t hint, int d
     ag_obj o;
     ag_tree t;
     if (*v) return;
-    if (depth > AGIT_MAX_TREE_DEPTH) ag_fail(g, AGIT_ERR_LIMIT, "trees are more than %u deep in each other", (unsigned)AGIT_MAX_TREE_DEPTH);
+    ag_deep(g, "trees", depth);
     if (r->skip) {
         const int there = ag_find(g, id, &o);
         if (there && o.type != AGIT_TREE) { /* a damaged commit names it */
@@ -545,7 +552,7 @@ void ag_reach(agit *g, const agit_oid *want, size_t n_want, const agit_oid *have
             else if (!*ag_map_at(g, &out->seen, &id, 1)) *ag_map_at(g, &out->seen, &id, 1) = SKIPPED;
             ag_untag(g, &id, &steps);
         }
-        if (!type && f == AG_F_WANT) ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", &id);
+        if (!type && f == AG_F_WANT) ag_lost(g, &id);
         if (type == AGIT_COMMIT) {
             c = ag_cm_get(g, &id);
             if (!ag_cm_parse(g, c) || (c->flags & f)) continue;
@@ -576,7 +583,7 @@ void ag_reach(agit *g, const agit_oid *want, size_t n_want, const agit_oid *have
                 }
                 for (k = 0; k < c->n_parents; k++) {
                     if (c->parents[k]->flags & AG_F_IN) continue;
-                    if (!ag_cm_parse(g, c->parents[k])) ag_fail(g, AGIT_ERR_NOTFOUND, "the commit %H is missing", &c->parents[k]->id);
+                    ag_cm_must(g, c->parents[k]);
                     c->parents[k]->flags |= AG_F_IN;
                     AG_ROOM(g, commits.a, commits.n, commits.cap, ag_cm *);
                     commits.a[commits.n++] = c->parents[k];
@@ -596,10 +603,8 @@ void ag_reach(agit *g, const agit_oid *want, size_t n_want, const agit_oid *have
                 ag_cm *p = c->parents[k];
                 const uint32_t old = p->flags;
                 if ((old & f) == f) continue;
-                if (!ag_cm_parse(g, p)) {
-                    if (f & AG_F_HAVE) continue;
-                    ag_fail(g, AGIT_ERR_NOTFOUND, "the commit %H is missing", &p->id);
-                }
+                if (!(f & AG_F_HAVE)) ag_cm_must(g, p);
+                else if (!ag_cm_parse(g, p)) continue;
                 p->flags |= f | AG_F_IN;
                 if ((old & AG_F_IN) && (old & AG_F_WANT) && !(old & AG_F_HAVE) && (f & AG_F_HAVE)) live--;
                 if (!(old & AG_F_IN)) {

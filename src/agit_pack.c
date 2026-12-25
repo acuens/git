@@ -796,7 +796,7 @@ static void end_pack(agit *g, void *arg) {
     size_t n_wait = 0, k, left;
     wait_ *w;
     agit_oid sum;
-    char *base, *to;
+    char *base, *to, *index;
     ag_stat st;
     memset(&in, 0, sizeof in);
     e->pk = in.pk = pk, in.connected = e->connected;
@@ -873,13 +873,12 @@ static void end_pack(agit *g, void *arg) {
     pk->f = 0;
     if (!pk->n_raw) return; /* an empty pack: the temporary file goes with the frame */
     base = ag_str(g, "%s/pack-%H", ip->dir, &sum);
-    to = ag_str(g, "%s.pack", base);
-    if (ag_lstat(g, to, &st) != AG_NONE) return; /* the same one is here */
+    to = ag_str(g, "%s.pack", base), index = ag_str(g, "%s.idx", base);
+    if (ag_lstat(g, to, &st) != AG_NONE && ag_lstat(g, index, &st) != AG_NONE) return; /* the same one is here; one without the other is what is left of a failure */
     ag_sync(g, ip->f);
     ag_finish(g, ip->f, to);
     ip->f = 0;
-    to = ag_str(g, "%s.idx", base);
-    write_index(g, pk, to, &sum);
+    write_index(g, pk, index, &sum);
 }
 
 uint32_t ag_ipack_end(agit *g, ag_ipack *ip, agit_oid *name, int connected) {
@@ -1140,7 +1139,7 @@ void ag_pack_objects(agit *g, ag_wants *w, int deltas, ag_sink sink, void *ctx, 
             if (ag_pack_find(pk, &o->w->id, &k)) break;
         }
         o->type = (uint8_t)ag_header(g, &o->w->id, &o->size);
-        if (!o->type) ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", &o->w->id);
+        if (!o->type) ag_lost(g, &o->w->id);
         if (!pk) continue;
         o->pk = pk, o->off = ag_pack_offset(g, pk, k);
         entry_at(g, pk, o->off, &e, 1);

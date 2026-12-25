@@ -359,7 +359,7 @@ static void from_tree(agit *g, ag_index *ix, const agit_oid *tree, ag_buf *path,
     ag_tree t;
     const size_t n = path->n;
     size_t count = 0;
-    if (depth > AGIT_MAX_TREE_DEPTH) ag_fail(g, AGIT_ERR_LIMIT, "trees are more than %u deep in each other", (unsigned)AGIT_MAX_TREE_DEPTH);
+    ag_deep(g, "trees", depth);
     ag_get_obj(g, tree, AGIT_TREE, &o);
     ag_tree_init(&t, &o);
     while (ag_tree_next(g, &t)) {
@@ -392,7 +392,7 @@ static int make_tree(agit *g, ag_index *ix, size_t *at, size_t n, int depth, agi
     const char *base = ix->a[*at].path;
     ag_buf b = {0};
     int any = 0;
-    if (depth > AGIT_MAX_TREE_DEPTH) ag_fail(g, AGIT_ERR_LIMIT, "directories are more than %u deep in each other", (unsigned)AGIT_MAX_TREE_DEPTH);
+    ag_deep(g, "directories", depth);
     while (*at < ix->n && !strncmp(ix->a[*at].path, base, n)) {
         const ag_ent *e = &ix->a[*at];
         const char *name = e->path + n, *s = strchr(name, '/');

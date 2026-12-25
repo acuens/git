@@ -73,7 +73,8 @@ spaces, as `GIT~1`, as a stream (`.git::$INDEX_ALLOCATION`) or with characters t
 device names, colons, control characters or trailing dots. `agit_check_path` and the prefix of `archive`, which know
 no system, keep to all of these rules. Before a file is written, each directory above it must be a real one: a link is
 never followed (`reachable`). Nor is one inside of `.git/`, to read, to write or to remove: `ag_own` makes the path of
-what has a name of its own there, and fails when a part of it is a link.
+what has a name of its own there, and fails when a part of it is a link. When a repository is opened, `no_link` asks the
+same of the way to it, from the first `.git` on, and of what `commondir` names.
 
 ## Index and working tree
 

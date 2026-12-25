@@ -11,7 +11,7 @@ static int hfs_ignored(uint32_t c) {
 }
 
 /* .git, or its short name on FAT and NTFS (any that it could have when all != 0); dots, spaces and a stream behind it change nothing */
-static int is_dotgit(const char *s, size_t n, int all) {
+int ag_is_dotgit(const char *s, size_t n, int all) {
     const char *name = ".git";
     size_t k = 0, m;
     for (; n; s += m, n -= m) {
@@ -50,7 +50,7 @@ int ag_name_ok(const agit *g, const char *s, size_t n, int strict) {
     if (!n || (n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.')) return 0;
     for (i = 0; i < n; i++)
         if (!s[i] || s[i] == '/' || (ntfs && s[i] == '\\')) return 0;
-    if (is_dotgit(s, n, !g && strict)) return 0;
+    if (ag_is_dotgit(s, n, !g && strict)) return 0;
     if (!strict || (g && !AG_WIN)) return 1;
     if (!win_ok(s, n)) return 0;
     for (i = 0; i < n; i++)
@@ -78,6 +78,14 @@ char *ag_abs_new(agit *g, const char *path) {
             if (*s && !win_ok(s, strcspn(s, "/"))) ag_fail(g, AGIT_ERR_ARG, "'%s' is no name for a file on Windows", path);
         }
     return p;
+}
+
+void ag_path_must(agit *g, const char *path) {
+    if (!ag_path_ok(g, path, 1)) ag_fail(g, AGIT_ERR_SECURITY, "%s is not written: a forbidden name", ag_quoted(g, path));
+}
+
+void ag_deep(agit *g, const char *what, int depth) {
+    if (depth > AGIT_MAX_TREE_DEPTH) ag_fail(g, AGIT_ERR_LIMIT, "%s are more than %u deep in each other", what, (unsigned)AGIT_MAX_TREE_DEPTH);
 }
 
 int agit_check_path(const char *path) { return path && ag_path_ok(0, path, 1) ? AGIT_OK : AGIT_ERR_SECURITY; }
@@ -289,7 +297,7 @@ int ag_peel(agit *g, const agit_oid *id, int type, agit_oid *out) {
     while ((t = ag_header(g, &at, &size)) != type) {
         if (t == AGIT_TAG) ag_untag(g, &at, &steps);
         else if (!type) break;
-        else if (!t) ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", &at);
+        else if (!t) ag_lost(g, &at);
         else if (t == AGIT_COMMIT && type == AGIT_TREE) { /* one step, and it ends at a tree: a pack is believed, a commit can be its own tree */
             ag_obj o;
             ag_commit c;
@@ -299,7 +307,7 @@ int ag_peel(agit *g, const agit_oid *id, int type, agit_oid *out) {
             at = c.tree;
             ag_free(c.parents), ag_free(o.p);
             t = ag_header(g, &at, &size);
-            if (!t) ag_fail(g, AGIT_ERR_NOTFOUND, "the object %H is missing", &at);
+            if (!t) ag_lost(g, &at);
             if (t != AGIT_TREE) ag_fail(g, AGIT_ERR_CORRUPT, "the object %H is a %s, not a tree", &at, ag_type_name(t));
             break;
         } else return 0;

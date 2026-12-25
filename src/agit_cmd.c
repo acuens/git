@@ -632,7 +632,7 @@ void ag_cmd_rev_parse(agit *g, ag_args *a) {
             ag_rev_must(g, ag_strndup(g, s, strlen(s) - 2), AGIT_COMMIT, &id);
             if (!all) answer(g, &comma, s, ag_str(g, "%H", &id), 0);
             m = ag_cm_get(g, &id);
-            if (!ag_cm_parse(g, (ag_cm *)m)) ag_fail(g, AGIT_ERR_NOTFOUND, "the commit %H is missing", &id);
+            ag_cm_must(g, (ag_cm *)m);
             for (j = 0; j < m->n_parents; j++) answer(g, &comma, s, ag_str(g, all ? "%H" : "^%H", &m->parents[j]->id), 0);
             continue;
         }
@@ -645,7 +645,7 @@ void ag_cmd_rev_parse(agit *g, ag_args *a) {
         }
         k = *s == '^' && s[1];
         if (!ag_rev(g, s + k, &id)) {
-            if (!quiet) ag_fail(g, AGIT_ERR_NOTFOUND, "'%s' is no revision that is known here", s);
+            if (!quiet) ag_unknown(g, s);
             g->rt->status = 1;
             continue;
         }

@@ -241,7 +241,7 @@ size_t ag_linked(agit *g, char *path, size_t n) {
 }
 
 char *ag_own(agit *g, const char *dir, const char *name) {
-    char *path = ag_str(g, "%s/%s", dir, name);
+    char *path = ag_in(g, dir, name);
     const size_t n = ag_linked(g, path, strlen(dir));
     if (n) path[n] = 0, ag_fail(g, AGIT_ERR_SECURITY, "'%s' is a symbolic link, and not followed", path);
     return path;
@@ -631,7 +631,7 @@ void ag_rmtree(agit *g, const char *path) {
     }
     a = ag_list(g, path, &n);
     for (i = 0; i < n; i++) {
-        char *p = ag_str(g, "%s/%s", path, a[i].name);
+        char *p = ag_in(g, path, a[i].name);
         if (a[i].kind == AG_DIR) ag_rmtree(g, p);
         else ag_unlink(g, p);
         ag_free(p), ag_free(a[i].name);
@@ -694,7 +694,7 @@ ag_name *ag_list(agit *g, const char *path, size_t *count_out) {
         a[n].name = ag_strdup(g, s);
         a[n].kind = e->d_type == DT_REG ? AG_FILE : e->d_type == DT_DIR ? AG_DIR : e->d_type == DT_LNK ? AG_LINK : AG_OTHER;
         if (e->d_type == DT_UNKNOWN) {
-            char *p = ag_str(g, "%s/%s", path, s);
+            char *p = ag_in(g, path, s);
             ag_stat st;
             a[n].kind = ag_lstat(g, p, &st);
             ag_free(p);
@@ -863,6 +863,8 @@ int ag_is_abs(const char *p) {
 
 char *ag_dir_of(agit *g, const char *path) { return ag_strndup(g, path, (size_t)(strrchr(path, '/') - path)); }
 
+char *ag_in(agit *g, const char *dir, const char *name) { return ag_str(g, "%s/%s", dir, name); }
+
 char *ag_join(agit *g, const char *a, const char *b) {
     if (ag_is_abs(b) || !*a) return ag_strdup(g, b);
     return ag_str(g, ag_ends(a, "/") ? "%s%s" : "%s/%s", a, b);
@@ -874,7 +876,7 @@ char *ag_abs(agit *g, const char *path) {
     if (ag_is_abs(path)) in = ag_strdup(g, path);
     else {
         char *cwd = ag_cwd(g);
-        in = ag_str(g, "%s/%s", cwd, path);
+        in = ag_in(g, cwd, path);
         ag_free(cwd);
     }
     if (AG_WIN) {

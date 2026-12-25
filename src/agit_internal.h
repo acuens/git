@@ -113,6 +113,9 @@ struct agit { /* a repository; a second one of the same run (the other side of a
 AG_NORETURN void ag_fail(agit *g, int code, const char *fmt, ...);
 AG_NORETURN void ag_rethrow(agit *g, int code); /* after ag_try: the same failure again */
 AG_NORETURN void ag_nomem(ag_rt *rt);
+AG_NORETURN void ag_damaged(agit *g, const char *path); /* these three: what several places have to say */
+AG_NORETURN void ag_lost(agit *g, const agit_oid *id);
+AG_NORETURN void ag_unknown(agit *g, const char *rev);
 /* fn(g, arg): 0, or the code of the failure. scope != 0: on success too, what was made is freed */
 int ag_try(agit *g, void (*fn)(agit *g, void *arg), void *arg, int scope);
 void ag_tick(agit *g); /* fails when it is cancelled */
@@ -278,6 +281,7 @@ char *ag_home(agit *g);
 char *ag_cwd(agit *g);
 char *ag_abs(agit *g, const char *path);  /* absolute, "/" only, no "." or ".." */
 int ag_is_abs(const char *path);
+char *ag_in(agit *g, const char *dir, const char *name); /* dir/name */
 char *ag_join(agit *g, const char *a, const char *b); /* a/b, or b when that is absolute */
 char *ag_dir_of(agit *g, const char *path); /* what stands before the last '/', and there must be one */
 int64_t ag_now(uint32_t *ns);
@@ -372,6 +376,7 @@ typedef struct ag_obj {
 
 void ag_odb_open(agit *g);
 void ag_odb_free(agit *g);
+void ag_odb_shut(agit *g); /* no pack is open, and what is there is read again when it is needed */
 void ag_odb_rescan(agit *g);
 void ag_odb_scan(agit *g);
 int ag_has(agit *g, const agit_oid *id);
@@ -444,8 +449,11 @@ void ag_tree_check(agit *g, const ag_obj *o); /* all of it, before it is written
 #define AG_IS_LNK(m) (((m) & 0170000) == 0120000)
 #define AG_IS_SUB(m) (((m) & 0170000) == 0160000)
 #define AG_IS_REG(m) (((m) & 0170000) == 0100000)
+int ag_is_dotgit(const char *s, size_t n, int all);
 int ag_name_ok(const agit *g, const char *name, size_t n, int strict); /* one component. strict: as a file. g NULL: every rule */
 int ag_path_ok(const agit *g, const char *path, int strict);
+void ag_path_must(agit *g, const char *path); /* a file is written there */
+void ag_deep(agit *g, const char *what, int depth);
 char *ag_abs_new(agit *g, const char *path); /* ag_abs() for what will be made: Windows could not remove "x." or "nul" again */
 int ag_name_cmp(const char *a, size_t an, int adir, const char *b, size_t bn, int bdir); /* Git's order in a tree */
 int ag_path_cmp(const char *a, const char *b); /* bytes: the order of the index */
@@ -548,6 +556,7 @@ struct ag_commits {
 };
 ag_cm *ag_cm_get(agit *g, const agit_oid *id);
 int ag_cm_parse(agit *g, ag_cm *c); /* 0 when the object is missing */
+void ag_cm_must(agit *g, ag_cm *c); /* a failure then */
 void ag_cm_reset(agit *g);          /* all flags 0 */
 typedef struct ag_queue { /* the newest first */
     ag_cm **a;
@@ -563,6 +572,7 @@ struct ag_shallow {
     agit_oid *a;
     size_t n;
 };
+void ag_shallow_free(agit *g);
 void ag_shallow_load(agit *g);
 void ag_shallow_save(agit *g, agit_oid *a, size_t n);
 int ag_is_shallow(agit *g, const agit_oid *id);

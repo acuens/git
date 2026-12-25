@@ -1226,6 +1226,60 @@ def part_audit():
             what = "%r: %r %r" % (cases[job], a, b)
             check(a[0].rc == 1 and (b"is a symbolic link, and not followed" in a[0].err or cases[job][0] in ("refs", "packed-refs")) and all(a[1:]), "in place of a part of .git, " + what)
             check(b[0].rc == 0 or cases[job][0] == "refs" and cases[job][2] == looks, "git, " + what)  # its fsck does not follow this one either, since 2.48
+    # R8-P0-01: commondir leads to what is a link in .git, or the way to it does: git goes there. %s is the directory of all of these
+    base, show = area("audit-common"), "log -1 --format=%H"
+    ways = [("r/.git", "sub_common", "r/.git/sub_common", "r/.git/sub_common"), ("r/.git", "sub/./b", "r/.git/sub/b", "r/.git/sub"), ("r/.git/worktrees/v", "../../sub_common", "r/.git/sub_common", "r/.git/sub_common"), ("r/.git/worktrees/v", "%s/other/.git", None, "r/.git/worktrees"),
+            ("r/.git/worktrees/sub/w", "%s/other/.git", None, "r/.git/worktrees"), ("r/.git/worktrees/sub/w", "../../..", None, "r/.git/worktrees/sub"), ("r/.git/worktrees/v", "%s/other/.git/sub_common", "other/.git/sub_common", "other/.git/sub_common"),
+            ("r/.git/modules/a/b", None, "r/.git/modules/a/b", "r/.git/modules"), ("x.git/worktrees/sub/w", "%s/other/.git", "x.git", "x.git/worktrees"), ("bare/worktrees/v", "../..", "bare", "bare/worktrees")]
+    if WIN:  # other names of the same directory
+        ways += [(name + "/worktrees/sub/w", "%s/other/.git", None, "r/.git/worktrees") for name in ("r/.GIT", "r/GIT~1") if name[-1] != "1" or os.path.exists(os.path.join(r, "GIT~1"))]
+
+    def common(i):
+        (leads, to, made, at), top = ways[i], os.path.join(base, str(i))
+        v, path, out, front = os.path.join(top, "v"), os.path.join(top, *at.split("/")), os.path.join(top, "out"), top.replace(os.sep, "/")
+        shutil.copytree(r, os.path.join(top, "r")), shutil.copytree(r, os.path.join(top, "other")), made and shutil.copytree(os.path.join(r, ".git"), os.path.join(top, *made.split("/")))
+        to and (write(top, leads + "/HEAD", "ref: refs/heads/main\n"), write(top, leads + "/commondir", to.replace("%s", front) + "\n"))
+        write(top, "v/.git", "gitdir: %s/%s\n" % (front, leads)), write(out, "x", "precious\n")
+        good = [tool(v, *show.split()).out.decode().strip() for tool in (ag, gt)]
+        shutil.move(path, os.path.join(out, "there")), link(os.path.join(out, "there"), path)
+        before = contents(top)
+        ours = [ag(v, *line.split()) for line in (show, status, looks, tidies, commit, "branch new", "config a.b c", "add -A")]
+        kept, theirs = before == contents(top), gt(v, *show.split())
+        os.rmdir(path) if WIN else os.remove(path)
+        rmtree(top)
+        return i, good, ours, kept, theirs
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for i, good, ours, kept, theirs in pool.map(common, range(len(ways))):
+            check(good == [here] * 2 and all(x.rc == 1 and b"is a symbolic link, and not followed" in x.err for x in ours) and kept, "through a link in .git, %r: %r %r" % (ways[i], good, ours))
+            check(theirs.out.decode().strip() == ("" if ways[i][0].startswith(ways[i][3]) and ways[i][1] and ways[i][1][:2] == ".." else here), "git, through a link in .git, %r: %r" % (ways[i], theirs))  # ".." is the one of what the link leads to
+    # R8-P2-01: the hooks that git runs. Here nobody asks what is behind a link
+    for who, tool in (("a", ag), ("b", gt)):
+        d = os.path.join(base, "hooks-" + who)
+        shutil.copytree(r, d), write(d, ".git/hooks/pre-commit", "#!/bin/sh\necho ran >ran\n", 0o755)
+        out, path = os.path.join(base, "hooks-out-" + who), os.path.join(d, ".git", "hooks")
+        shutil.move(path, out), link(out, path)
+        x, y = tool(d, *commit.split()), tool(d, *(commit + " --no-verify").split())
+        check(y.rc == 0 and (x.rc == 0 and os.path.exists(os.path.join(d, "ran")) if tool is gt else x.rc == 1 and b"is a symbolic link, and not followed" in x.err and b"pre-commit" not in x.err + y.err), "hooks/ is a link, %s: %r %r" % (who, x, y))
+        os.rmdir(path) if WIN else os.remove(path)
+    # R8-P1-02: each line of .git/shallow is one name. git reads its first 40 characters
+    d = os.path.join(base, "shallow")
+    shutil.copytree(r, d), gt(d, *commit.split()), gt(d, *commit.split())
+    cut = gt(d, "rev-parse", "HEAD~1").out.decode().strip()
+    for text, theirs, ours in ((cut + "\n", 1, 1), (cut, 1, 1), (cut + "\r\n", 1, 1), (cut.upper() + "\n", 1, 1), ("", 1, 1), (cut + "\n\n", 0, 0), ("\n" + cut + "\n", 0, 0), (cut + "\nBAD\n", 0, 0), (cut[1:] + "\n", 0, 0), (cut + " x\n", 1, 0), (cut + "a\n", 1, 0)):
+        write(d, ".git/shallow", text)
+        a, b = ag(d, "log", "--format=%H"), gt(d, "log", "--format=%H")
+        check((a.rc == 0) == bool(ours) == (ag(d, *looks.split()).rc == 0) and (b.rc == 0) == bool(theirs) and (not ours or a.out == b.out), "shallow is %r: %r %r" % (text, a, b))
+    # R8-P1-01: what a gc has left that ended between the two files of its pack is not taken for the pack
+    d = os.path.join(base, "half")
+    shutil.copytree(r, d), gt(d, *tidies.split()), write(d, "new", "x\n"), gt(d, "add", "new"), gt(d, *commit.split())
+    for who, tool in (("a", ag), ("b", gt)):
+        done = os.path.join(base, "half-" + who)
+        shutil.copytree(d, done), ok(tool(done, *tidies.split()), "gc"), rmtree(os.path.join(done, ".git", "logs"))
+        store = os.path.join(done, ".git", "objects", "pack")
+        for part in (".pack", ".idx"):
+            it = os.path.join(base, "half" + part + who)
+            shutil.copytree(d, it), [shutil.copy(os.path.join(store, n), os.path.join(it, ".git", "objects", "pack")) for n in os.listdir(store) if n.endswith(part)]
+            ok(tool(it, *tidies.split()), "gc with an old %s, %s" % (part, who)), rmtree(os.path.join(it, ".git", "objects", "info")), os.makedirs(os.path.join(it, ".git", "objects", "info")), fsck(it, "gc with an old %s, %s" % (part, who))
 
 
 PARTS = ["twin", "walk", "diffs", "paths", "ignore", "packs", "revs", "archive", "local", "http", "config", "audit"]

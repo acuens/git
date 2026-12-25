@@ -6,17 +6,27 @@
 
 /* ------------------------------------------------------------------ opening */
 
+/* nothing in a .git directory is a link: what path has below the first one, or below top. With another top x.git is one, too */
+static void no_link(agit *g, const char *path, const char *top) {
+    size_t n, at = 0;
+    for (; n = at + strcspn(path + at, "/"), path[n]; at = n + 1)
+        if (ag_is_dotgit(path + at, n - at, 0) || (path != top && n > 4 && ag_is_dotgit(path + n - 4, 4, 0)) || (!ag_icmpn(path, top, n) && !top[n + (top[n] == '/')])) {
+            ag_own(g, ag_strndup(g, path, n), path + n + 1);
+            return;
+        }
+}
+
 static char *common_of(agit *g, const char *dir) { /* the .git directory; dir can be what one working tree has of its own */
     char *file = ag_own(g, dir, "commondir"), *s;
-    size_t n = strlen(dir);
-    int up = 2;
     ag_stat st;
+    no_link(g, dir, dir);
     if (ag_lstat(g, file, &st) != AG_FILE) return ag_strdup(g, dir);
-    while (n && up) up -= dir[--n] == '/';
-    ag_own(g, ag_strndup(g, dir, n), dir + n + 1); /* .git/worktrees/x: in .git nothing is a link */
     s = ag_slurp(g, file, 65536, 0);
+    if (!s) ag_damaged(g, file);
     s[strcspn(s, "\r\n")] = 0;
-    return ag_abs(g, ag_join(g, dir, s));
+    s = ag_abs(g, ag_join(g, dir, s));
+    no_link(g, dir, s), no_link(g, s, dir);
+    return s;
 }
 
 static int is_git_dir(agit *g, const char *dir) {
@@ -106,7 +116,7 @@ void ag_repo_close(agit *g) {
     ag_refs_free(g);
     ag_odb_free(g);
     ag_cfg_free(g);
-    if (g->shallow) ag_free(g->shallow->a), ag_free(g->shallow);
+    ag_shallow_free(g);
     if (g->commits) {
         for (i = 0; i < g->commits->n; i++) ag_free(g->commits->a[i]->parents), ag_free(g->commits->a[i]);
         ag_map_free(&g->commits->map);

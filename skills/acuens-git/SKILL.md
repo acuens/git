@@ -124,10 +124,13 @@ none. Bytes that are not UTF-8 become U+FFFD.
   of any working tree. One that leads to a branch that has gone is all right for `gc`, and an error for `fsck`.
   What only one working tree has (`refs/bisect/`, `refs/worktree/`, `refs/rewritten/`) counts from all of them.
 - Nothing in `.git/` is followed when it is a symbolic link or a junction, and a command that needs it fails, where git
-  goes on: neither the files (`config`, `index`, `HEAD`, `MERGE_HEAD`, `logs/`, `info/`, `worktrees/`...) nor
-  `objects/` and what is in it. So a `.git` that git-new-workdir has made cannot be used. To share objects that are
-  only read, name their directory in the text file `objects/info/alternates`: that one can be a link. `.git` itself can
-  be one, and so can `~/.gitconfig` and `GIT_INDEX_FILE`.
+  goes on: neither the files (`config`, `index`, `HEAD`, `MERGE_HEAD`, `logs/`, `info/`, `worktrees/`, `modules/`...)
+  nor `objects/` and what is in it, nor what `commondir` names. So a `.git` that git-new-workdir has made cannot be
+  used. To share objects that are only read, name their directory in the text file `objects/info/alternates`: that one
+  can be a link. `.git` itself can be one, and so can `~/.gitconfig`, `GIT_INDEX_FILE` and `core.hookspath`.
+- `commit` looks into `.git/hooks/` to say which hooks it does not run. It fails when that is a link (`--no-verify`
+  does not look), and says nothing of a hook that is one.
+- A line of `.git/shallow` is one name of 40 characters, or the file is damaged. git ignores what follows them.
 - Names that go through a link below `.git/refs/` are damaged refs, for `fsck` and `gc` too, and all short names are
   when `.git/refs/tags` is one. A `HEAD` that is a link to `refs/heads/main` is damaged, too: it must be a file with
   `ref: refs/heads/main`. `packed-refs` is damaged when it names something outside of `refs/`.
