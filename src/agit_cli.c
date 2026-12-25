@@ -52,7 +52,9 @@ static int run_main(int argc, const char *const *argv) {
 extern int _dowildcard;
 int _dowildcard = 0; /* "*.c" is for the program to match, not for the start-up code */
 
-static char *utf8(const wchar_t *w) { /* half a surrogate pair is '?' */
+typedef unsigned short WCHAR; /* as in <windows.h>, which only agit_os.c needs */
+
+static char *utf8(const WCHAR *w) { /* half a surrogate pair is '?' */
     size_t n = 0, i, k = 0;
     char *s;
     while (w[n]) n++;
@@ -73,8 +75,8 @@ static char *utf8(const wchar_t *w) { /* half a surrogate pair is '?' */
     return s;
 }
 
-int wmain(int argc, wchar_t **wargv);
-int wmain(int argc, wchar_t **wargv) {
+int wmain(int argc, WCHAR **wargv);
+int wmain(int argc, WCHAR **wargv) {
     char **argv = (char **)calloc((size_t)argc + 1, sizeof *argv);
     int i, status = 1;
     for (i = 0; argv && i < argc && (argv[i] = utf8(wargv[i])) != 0; i++) {}

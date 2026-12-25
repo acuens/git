@@ -104,7 +104,7 @@ AG_NORETURN static void io_fail(agit *g, const char *what, const char *path) {
 /* ------------------------------------------------------------------ Windows: names */
 
 #if AG_WIN
-static AG_NOINLINE const wchar_t *wide_path(agit *g, const char *path, wchar_t *w) {
+static AG_NOINLINE const WCHAR *wide_path(agit *g, const char *path, WCHAR *w) {
     int n, at = 0, i;
     if (path[0] && path[1] == ':' && (path[2] == '/' || path[2] == '\\')) {
         memcpy(w, L"\\\\?\\", 8), at = 4;
@@ -118,10 +118,10 @@ static AG_NOINLINE const wchar_t *wide_path(agit *g, const char *path, wchar_t *
     return w;
 }
 #define WIDE(name, path) \
-    wchar_t name[PATH_MAX_W]; \
+    WCHAR name[PATH_MAX_W]; \
     wide_path(g, path, name)
 
-static char *from_wide(agit *g, const wchar_t *w) {
+static char *from_wide(agit *g, const WCHAR *w) {
     const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, 0, 0, 0, 0);
     char *s = (char *)ag_alloc(g, (size_t)n + 1), *p;
     WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, 0, 0);
@@ -480,7 +480,7 @@ ag_file *ag_temp(agit *g, const char *dir, const char *base) {
 static int move(agit *g, const char *from, const char *to) {
 #if AG_WIN
     int i;
-    wchar_t *a = (wchar_t *)ag_alloc(g, sizeof(wchar_t) * PATH_MAX_W), *b = (wchar_t *)ag_alloc(g, sizeof(wchar_t) * PATH_MAX_W);
+    WCHAR *a = (WCHAR *)ag_alloc(g, sizeof(WCHAR) * PATH_MAX_W), *b = (WCHAR *)ag_alloc(g, sizeof(WCHAR) * PATH_MAX_W);
     BOOL ok = FALSE;
     wide_path(g, from, a), wide_path(g, to, b);
     if (IO_FAILS()) SetLastError(ERROR_DISK_FULL);
@@ -765,7 +765,7 @@ char *ag_readlink(agit *g, const char *path) {
 int ag_symlink(agit *g, const char *target, const char *path) {
 #if AG_WIN
     char *dir = ag_dir_of(g, path), *full = ag_join(g, dir, target);
-    wchar_t *t = (wchar_t *)ag_alloc(g, sizeof(wchar_t) * PATH_MAX_W), *p;
+    WCHAR *t = (WCHAR *)ag_alloc(g, sizeof(WCHAR) * PATH_MAX_W), *p;
     DWORD flags = 2; /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */
     int ok;
     if (ag_isdir(g, full)) flags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
@@ -809,13 +809,13 @@ void ag_utime(agit *g, const char *path, int64_t t) {
 
 char *ag_getenv(agit *g, const char *name) {
 #if AG_WIN
-    wchar_t key[64], *w;
+    WCHAR key[64], *w;
     DWORD n;
     char *s;
     if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, key, 64)) return 0;
     SetLastError(0);
     if (!(n = GetEnvironmentVariableW(key, 0, 0))) return 0;
-    w = (wchar_t *)ag_alloc(g, sizeof(wchar_t) * n);
+    w = (WCHAR *)ag_alloc(g, sizeof(WCHAR) * n);
     n = GetEnvironmentVariableW(key, w, n);
     w[n] = 0;
     n = (DWORD)WideCharToMultiByte(CP_UTF8, 0, w, -1, 0, 0, 0, 0);
@@ -840,7 +840,7 @@ char *ag_cwd(agit *g) {
     if (g->rt->start) return ag_strdup(g, g->rt->start);
     {
 #if AG_WIN
-    wchar_t *w = (wchar_t *)ag_alloc(g, sizeof(wchar_t) * PATH_MAX_W);
+    WCHAR *w = (WCHAR *)ag_alloc(g, sizeof(WCHAR) * PATH_MAX_W);
     const DWORD n = GetCurrentDirectoryW(PATH_MAX_W, w);
     char *s;
     if (!n || n >= PATH_MAX_W) io_fail(g, "find", "the current directory");
@@ -935,7 +935,7 @@ int ag_tz(int64_t t) {
     /* not localtime(): the TZ of an MSYS2 shell means something else to the C library */
     SYSTEMTIME u, l;
     int64_t c[7], m[6];
-    wchar_t tz[4];
+    WCHAR tz[4];
     const DWORD k = GetEnvironmentVariableW(L"TZ", tz, 4);
     if (k == 3 && (tz[0] | 32) == 'u' && (tz[1] | 32) == 't') return 0; /* TZ=UTC */
     ag_civil(t, c);
@@ -988,16 +988,16 @@ static void child_drop(ag_rt *rt, void *p) {
     if (c->proc) TerminateProcess(c->proc, 1), CloseHandle(c->proc);
 }
 
-static wchar_t *widen(agit *g, const char *s) {
+static WCHAR *widen(agit *g, const char *s) {
     const int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, 0, 0);
-    wchar_t *w = (wchar_t *)ag_zalloc(g, sizeof(wchar_t) * ((size_t)n + 1));
+    WCHAR *w = (WCHAR *)ag_zalloc(g, sizeof(WCHAR) * ((size_t)n + 1));
     MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
     return w;
 }
 
 /* in the directories of PATH, and only there: SearchPath and CreateProcess also look in the current directory, where a
  * repository from somebody else may have put a sh.exe */
-static wchar_t *find_shell(agit *g) {
+static WCHAR *find_shell(agit *g) {
     const char *p = ag_getenv(g, "PATH");
     ag_stat st;
     for (; p && *p; p += *p == ';') {
@@ -1014,7 +1014,7 @@ static wchar_t *find_shell(agit *g) {
 int ag_shell(agit *g, const char *cmd, const char *in, ag_buf *out) {
     child *c = (child *)ag_zalloc_drop(g, sizeof *c, child_drop);
     ag_buf line = {0};
-    wchar_t *sh = find_shell(g), *w;
+    WCHAR *sh = find_shell(g), *w;
     SECURITY_ATTRIBUTES sa;
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -1144,7 +1144,7 @@ char *ag_prompt(agit *g, const char *text, int secret) {
 #if AG_WIN
     HANDLE in = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
     HANDLE out = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
-    wchar_t w[512];
+    WCHAR w[512];
     char s[1536];
     DWORD mode = 0, n = 0;
     if (in != INVALID_HANDLE_VALUE && out != INVALID_HANDLE_VALUE && GetConsoleMode(in, &mode)) {
@@ -1219,7 +1219,7 @@ int ag_term_write(ag_term *t, const void *data, size_t n) {
             p += k, n -= k;
         } else { /* whole characters as UTF-16 */
             char s[1024 + 4];
-            wchar_t w[1024 + 4];
+            WCHAR w[1024 + 4];
             size_t m = t->n, take = AG_MIN(n, 1024), cut;
             int c;
             memcpy(s, t->part, m);

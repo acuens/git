@@ -167,6 +167,7 @@ jobs:
           pkgs=
           [ -x /c/msys64/ucrt64/bin/gcc.exe ] || pkgs="$pkgs mingw-w64-ucrt-x86_64-gcc"
           [ -x /c/msys64/ucrt64/bin/clang.exe ] || pkgs="$pkgs mingw-w64-ucrt-x86_64-clang"
+          [ -x /c/msys64/ucrt64/bin/ld.lld.exe ] || pkgs="$pkgs mingw-w64-ucrt-x86_64-lld"
           if [ -n "$pkgs" ]; then /c/msys64/usr/bin/pacman.exe -Sy --noconfirm --needed $pkgs; fi
           echo 'C:\msys64\ucrt64\bin' >> "$GITHUB_PATH"
 
