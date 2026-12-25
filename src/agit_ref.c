@@ -49,13 +49,33 @@ const char *ag_short_ref(const char *full) {
     return full;
 }
 
-/* HEAD and its like belong to one working tree, the others to all */
-static const char *home_of(const agit *g, const char *name) {
+/* HEAD and its like belong to one working tree, with the .git directory dir, the others to all */
+static const char *home_of(const agit *g, const char *dir, const char *name) {
     return ag_starts(name, "refs/") && !ag_starts(name, "refs/bisect/") && !ag_starts(name, "refs/worktree/") && !ag_starts(name, "refs/rewritten/") ? g->common
-                                                                                                                                                     : g->dir;
+                                                                                                                                                     : dir;
 }
-static char *file_of(agit *g, const char *name) { return ag_str(g, "%s/%s", home_of(g, name), name); }
-static char *log_of(agit *g, const char *name) { return ag_str(g, "%s/logs/%s", home_of(g, name), name); }
+static char *file_of(agit *g, const char *name) { return ag_str(g, "%s/%s", home_of(g, g->dir, name), name); }
+static char *log_of(agit *g, const char *name) { return ag_str(g, "%s/logs/%s", home_of(g, g->dir, name), name); }
+
+static int linked(agit *g, char *file, size_t n) { /* is a part of it that ends behind the first n bytes a symbolic link? */
+    ag_stat st;
+    char c = '/';
+    int kind = AG_DIR;
+    while (kind == AG_DIR && c) {
+        n += 1 + strcspn(file + n + 1, "/"), c = file[n], file[n] = 0;
+        kind = ag_lstat(g, file, &st), file[n] = c;
+    }
+    return kind == AG_LINK;
+}
+
+/* a link below refs/ can lead anywhere: what is behind it is no ref. refs/ itself can be one, when repositories share it */
+static int astray(agit *g, const char *dir, const char *name) {
+    const char *home = home_of(g, dir, name);
+    char *file = ag_str(g, "%s/%s", home, name);
+    const int is = ag_starts(name, "refs/") && linked(g, file, strlen(home) + (strcmp(home, g->common) ? 0 : 5));
+    ag_free(file);
+    return is;
+}
 
 /* ------------------------------------------------------------------ packed-refs */
 
@@ -91,13 +111,13 @@ static struct ag_packed *packed(agit *g) {
         if (e > s && e[-1] == '\r') e[-1] = 0;
         *e = 0;
         if (*s == '^') {
-            if (!p->n || agit_oid_parse(s + 1, &p->a[p->n - 1].peeled)) goto wrong;
+            if (!p->n || p->a[p->n - 1].has_peeled || agit_oid_parse(s + 1, &p->a[p->n - 1].peeled)) goto wrong;
             p->a[p->n - 1].has_peeled = 1;
         } else if (*s && *s != '#') {
             if (p->n >= AGIT_MAX_REFS) ag_fail(g, AGIT_ERR_LIMIT, "more than %u refs", (unsigned)AGIT_MAX_REFS);
             AG_ROOM(g, p->a, p->n, p->cap, ag_ref_ent);
             memset(&p->a[p->n], 0, sizeof *p->a);
-            if (!ag_oid_hex(s, &p->a[p->n].id) || s[40] != ' ' || !ag_ref_ok(s + 41, 1)) goto wrong;
+            if (!ag_oid_hex(s, &p->a[p->n].id) || s[40] != ' ' || !ag_starts(s + 41, "refs/") || !ag_ref_ok(s + 41, 0)) goto wrong;
             p->a[p->n].name = s + 41;
             if (p->n && strcmp(p->a[p->n - 1].name, s + 41) >= 0) sorted = 0;
             p->n++;
@@ -124,9 +144,9 @@ static size_t packed_at(const struct ag_packed *p, const char *name) { /* the fi
 
 /* ------------------------------------------------------------------ reading */
 
-/* the file of a ref: 0 none, 1 an object, 2 symbolic, -1 neither; dir: of another working tree, or NULL */
+/* the file of a ref: 0 none, 1 an object, 2 symbolic, -1 neither; dir: of the working tree */
 static int loose(agit *g, const char *dir, const char *name, agit_oid *id, char **target) {
-    char *file = dir && home_of(g, name) == g->dir ? ag_str(g, "%s/%s", dir, name) : file_of(g, name), *s = ag_slurp(g, file, (size_t)1 << 26, 0);
+    char *file = ag_str(g, "%s/%s", home_of(g, dir, name), name), *s = astray(g, dir, name) ? ag_strdup(g, "") : ag_slurp(g, file, (size_t)1 << 26, 0);
     int kind = -1;
     ag_free(file);
     if (!s) return 0;
@@ -145,44 +165,47 @@ static int loose(agit *g, const char *dir, const char *name, agit_oid *id, char 
 char *ag_symref(agit *g, const char *name) {
     agit_oid id;
     char *t = 0;
-    return ag_ref_place(name) && loose(g, 0, name, &id, &t) == 2 ? t : 0;
+    return ag_ref_place(name) && loose(g, g->dir, name, &id, &t) == 2 ? t : 0;
 }
 
-int ag_ref(agit *g, const char *name, agit_oid *id, char **last) { return ag_ref_in(g, 0, name, id, last); }
-
-int ag_ref_in(agit *g, const char *dir, const char *name, agit_oid *id, char **last) {
-    char *at = ag_strdup(g, name), *t = 0;
+static int resolve(agit *g, const char *dir, const char *name, agit_oid *id, char **last) { /* ag_ref_in(), but what is wrong is returned */
+    char *t = ag_strdup(g, name);
     int depth;
-    if (dir && !strcmp(dir, g->dir)) dir = 0;
-    if (dir) name = ag_str(g, "%s/%s", dir, name); /* for the messages */
     for (depth = 0; depth <= AGIT_MAX_SYMREF_DEPTH; depth++) {
         int kind;
-        if (last) *last = at;
-        if (!ag_ref_place(at)) {
-            if (depth) ag_fail(g, AGIT_ERR_SECURITY, "the symbolic ref '%s' leads to '%s', no name of a ref", name, ag_safe(g, at, strlen(at)));
-            return 0;
-        }
-        kind = loose(g, dir, at, id, &t);
-        if (kind < 0) ag_fail(g, AGIT_ERR_CORRUPT, "the ref '%s' is damaged", depth ? at : name);
-        if (kind == 2) {
-            at = t;
-            continue;
-        }
+        *last = t;
+        if (!ag_ref_place(t)) return depth ? AGIT_ERR_SECURITY : 0;
+        kind = loose(g, dir, t, id, &t);
+        if (kind < 0) return AGIT_ERR_CORRUPT;
+        if (kind == 2) continue;
         if (!kind) {
             const struct ag_packed *p = packed(g);
-            const size_t i = packed_at(p, at);
-            if (i == p->n || strcmp(p->a[i].name, at)) return 0;
+            const size_t i = packed_at(p, t);
+            if (i == p->n || strcmp(p->a[i].name, t)) return 0;
             *id = p->a[i].id;
         }
         return 1;
     }
-    ag_fail(g, AGIT_ERR_LIMIT, "the symbolic ref '%s' leads nowhere: more than %u steps", name, (unsigned)AGIT_MAX_SYMREF_DEPTH);
+    return AGIT_ERR_LIMIT;
+}
+
+int ag_ref(agit *g, const char *name, agit_oid *id, char **last) { return ag_ref_in(g, g->dir, name, id, last); }
+
+int ag_ref_in(agit *g, const char *dir, const char *name, agit_oid *id, char **last) {
+    char *at;
+    const int code = resolve(g, dir, name, id, &at), first = !strcmp(at, name);
+    if (last) *last = at;
+    if (code >= 0) return code;
+    if (strcmp(dir, g->dir)) name = ag_str(g, "%s/%s", dir, name);
+    if (code == AGIT_ERR_SECURITY) ag_fail(g, code, "the symbolic ref '%s' leads to '%s', no name of a ref", name, ag_safe(g, at, strlen(at)));
+    if (code == AGIT_ERR_CORRUPT) ag_fail(g, code, "the ref '%s' is damaged", first ? name : at);
+    ag_fail(g, code, "the symbolic ref '%s' leads nowhere: more than %u steps", name, (unsigned)AGIT_MAX_SYMREF_DEPTH);
 }
 
 typedef struct listing {
     ag_ref_ent *a;
     size_t n, cap;
-    const char *prefix;
+    const char *prefix, *dir;
     int raw;
 } listing;
 
@@ -190,64 +213,70 @@ static void walk(agit *g, listing *l, const char *root, const char *name, int de
     size_t n = 0, i;
     char *dir = ag_str(g, "%s/%s", root, name);
     ag_name *a = ag_list(g, dir, &n);
+    ag_tick(g);
     if (depth > 64) ag_fail(g, AGIT_ERR_LIMIT, "'%s' is too deep", dir);
-    for (i = 0; i < n; i++) {
-        char *full = ag_str(g, "%s/%s", name, a[i].name), *t = l->raw ? full : 0;
+    for (i = 0; i < n; i++) { /* a link is not followed: with a slash at the end it is no name of a ref */
+        char *full = ag_str(g, a[i].kind == AG_LINK ? "%s/%s/" : "%s/%s", name, a[i].name), *t = l->raw ? full : 0, *last;
         const size_t k = strlen(full), p = strlen(l->prefix);
         ag_ref_ent *e;
         agit_oid id;
-        int kind;
-        if (strncmp(full, l->prefix, AG_MIN(k, p)) || ag_ends(full, ".lock") || (*a[i].name == '.' && !l->raw)) continue;
-        if (a[i].kind == AG_DIR || (a[i].kind == AG_LINK && ag_isdir(g, ag_str(g, "%s/%s", root, full)))) {
+        int kind, skip = 0;
+        if (strncmp(full, l->prefix, AG_MIN(k, p)) || ag_ends(a[i].name, ".lock") || (*a[i].name == '.' && !l->raw)) continue;
+        if (a[i].kind == AG_DIR) {
             walk(g, l, root, full, depth + 1);
             continue;
         }
-        if (k < p || strcmp(home_of(g, full), root)) continue;
+        if (k < p || strcmp(home_of(g, l->dir, full), root)) continue;
         if (!l->raw) {
-            kind = ag_ref_ok(full, 1) ? loose(g, 0, full, &id, &t) : -1;
-            if (kind < 0 || (kind == 2 && !ag_ref_place(t))) {
-                g->bad_refs = 1;
-                ag_note(g, "warning: the ref '%s' is damaged and ignored", ag_safe(g, full, k));
-                continue;
-            }
-            if (!kind || (kind == 2 && !ag_ref(g, full, &id, 0))) continue; /* origin/HEAD when that branch has gone */
+            kind = ag_ref_ok(full, 1) ? loose(g, l->dir, full, &id, &t) : -1;
+            if (!kind) continue;
+            if (kind == 2) kind = resolve(g, l->dir, full, &id, &last);
+            if (kind < 0) g->bad_refs = 1, ag_note(g, "warning: the ref '%s' is damaged and ignored", ag_safe(g, full, k));
+            skip = kind <= 0; /* 0: origin/HEAD when that branch has gone */
         }
         if (l->n >= AGIT_MAX_REFS) ag_fail(g, AGIT_ERR_LIMIT, "more than %u refs", (unsigned)AGIT_MAX_REFS);
         AG_ROOM(g, l->a, l->n, l->cap, ag_ref_ent);
         e = &l->a[l->n++];
         memset(e, 0, sizeof *e);
-        e->name = full, e->id = id, e->sym = t;
+        e->name = full, e->id = id, e->sym = t, e->skip = skip; /* until it is known what packed-refs has of that name */
     }
     ag_free(a), ag_free(dir);
 }
 
 static int cmp_ent(const void *a, const void *b) { return strcmp(((const ag_ref_ent *)a)->name, ((const ag_ref_ent *)b)->name); }
 
-ag_ref_ent *ag_refs(agit *g, const char *prefix, size_t *count) { return ag_refs_raw(g, prefix, 0, count); }
+ag_ref_ent *ag_refs(agit *g, const char *prefix, size_t *count) { return ag_refs_raw(g, 0, prefix, 0, count); }
 
-ag_ref_ent *ag_refs_raw(agit *g, const char *prefix, int raw, size_t *count) {
+ag_ref_ent *ag_refs_raw(agit *g, const char *dir, const char *prefix, int raw, size_t *count) {
+    static const char own[] = "refs/bisect/\0refs/rewritten/\0refs/worktree/\0";
     listing l;
-    size_t i, files, at = 0;
+    size_t i, files, at = 0, k = 0;
     const struct ag_packed *p;
     memset(&l, 0, sizeof l);
-    l.prefix = prefix, l.raw = raw;
+    l.prefix = prefix, l.dir = dir ? dir : g->dir, l.raw = raw & 1;
     g->bad_refs = 0;
     AG_ROOM(g, l.a, l.n, l.cap, ag_ref_ent);
-    walk(g, &l, g->common, "refs", 0);
-    if (strcmp(g->common, g->dir)) walk(g, &l, g->dir, "refs", 0);
+    if (dir && *dir) {
+        if (strcmp(dir, g->common) && linked(g, ag_str(g, "%s/refs", dir), strlen(g->common))) ag_fail(g, AGIT_ERR_SECURITY, "'%s/refs' is behind a symbolic link", dir);
+        AG_EACH(l.prefix, own) walk(g, &l, dir, "refs", 0);
+    } else walk(g, &l, g->common, "refs", 0);
+    if (!dir && strcmp(g->common, g->dir)) walk(g, &l, g->dir, "refs", 0);
     files = l.n;
     if (files) qsort(l.a, files, sizeof *l.a, cmp_ent);
-    p = raw < 2 ? packed(g) : 0;
+    p = raw & 2 ? 0 : packed(g);
     for (i = p ? packed_at(p, prefix) : 0; p && i < p->n && ag_starts(p->a[i].name, prefix); i++) {
         int c = 1;
         while (at < files && (c = cmp_ent(&l.a[at], &p->a[i])) < 0) at++;
         if (at < files && !c) continue; /* the file counts */
+        if (g->bad_refs && astray(g, l.dir, p->a[i].name)) continue;
         AG_ROOM(g, l.a, l.n, l.cap, ag_ref_ent);
         l.a[l.n] = p->a[i];
         l.a[l.n++].name = ag_strdup(g, p->a[i].name);
     }
-    if (l.n > files) qsort(l.a, l.n, sizeof *l.a, cmp_ent);
-    *count = l.n;
+    for (i = 0; i < l.n; i++)
+        if (!l.a[i].skip) l.a[k++] = l.a[i];
+    if (k && l.n > files) qsort(l.a, k, sizeof *l.a, cmp_ent);
+    *count = k;
     return l.a;
 }
 
@@ -362,7 +391,7 @@ static void check_room(agit *g, const char *name) {
     while ((s = strrchr(p, '/')) != 0) {
         *s = 0;
         if (!strchr(p, '/')) break;
-        if (loose(g, 0, p, &id, &t) || ag_ref(g, p, &id, 0)) ag_fail(g, AGIT_ERR_CONFLICT, "cannot make '%s': there is a ref '%s'", name, p);
+        if (loose(g, g->dir, p, &id, &t) || ag_ref(g, p, &id, 0)) ag_fail(g, AGIT_ERR_CONFLICT, "cannot make '%s': there is a ref '%s'", name, p);
     }
     p = ag_str(g, "%s/", name);
     e = ag_refs(g, p, &n);
@@ -457,10 +486,10 @@ static void put_packed(agit *g, ag_file *f, const ag_ref_ent *a, size_t n) {
     size_t i;
     ag_puts(g, &b, "# pack-refs with: peeled fully-peeled sorted \n");
     for (i = 0; i < n; i++) {
-        agit_oid peeled = a[i].peeled;
-        int has = a[i].has_peeled;
+        agit_oid peeled;
         uint64_t size;
-        if (!has && ag_header(g, &a[i].id, &size) == AGIT_TAG) {
+        int has = 0;
+        if (ag_header(g, &a[i].id, &size) == AGIT_TAG) { /* what the file said of it is not believed */
             ag_peel(g, &a[i].id, 0, &peeled);
             has = ag_has(g, &peeled);
         }
@@ -498,7 +527,7 @@ static void delete_ref(agit *g, void *arg) {
     check_name(g, u->name);
     ag_mkparents(g, file);
     f = ag_lock(g, file);
-    kind = loose(g, 0, u->name, &id, &t);
+    kind = loose(g, g->dir, u->name, &id, &t);
     if (kind < 0) ag_fail(g, AGIT_ERR_CORRUPT, "the ref '%s' is damaged, and stays", u->name); /* whatever that file is */
     p = packed(g);
     i = packed_at(p, u->name);
@@ -549,11 +578,9 @@ void ag_packed_add(agit *g, const ag_ref_ent *add, size_t more) {
 void ag_pack_refs(agit *g) { /* none is left out because its object is missing: gc looks for that first */
     ag_file *f = ag_lock(g, ag_str(g, "%s/packed-refs", g->common));
     size_t n = 0, k = 0, i;
-    ag_ref_ent *a = ag_refs(g, "refs/", &n);
-    for (i = 0; i < n; i++) {
-        if (a[i].sym || strcmp(home_of(g, a[i].name), g->common)) continue;
-        a[k++] = a[i];
-    }
+    ag_ref_ent *a = ag_refs_raw(g, "", "refs/", 0, &n);
+    for (i = 0; i < n; i++)
+        if (!a[i].sym) a[k++] = a[i];
     if (!k) {
         char *t = ag_strdup(g, f->path);
         ag_close(f);
@@ -566,9 +593,10 @@ void ag_pack_refs(agit *g) { /* none is left out because its object is missing: 
         agit_oid id;
         ag_stat st;
         ag_file *l;
+        if (!*home_of(g, "", a[i].name) || linked(g, file, strlen(g->common))) continue; /* through a link it is a file of somebody else */
         if (ag_lstat(g, file, &st) != AG_FILE) continue;
         l = ag_lock(g, file);
-        if (loose(g, 0, a[i].name, &id, &t) == 1 && ag_oid_eq(&id, &a[i].id)) ag_unlink(g, file);
+        if (loose(g, g->dir, a[i].name, &id, &t) == 1 && ag_oid_eq(&id, &a[i].id)) ag_unlink(g, file);
         lock = ag_strdup(g, l->path);
         ag_close(l);
         ag_unlink(g, lock);

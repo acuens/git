@@ -2874,9 +2874,6 @@ static void gc_must_know(void) { /* gc removes what nobody names: one name that 
         agit_free(g);
         restore(dir, &fresh);
     }
-    now_at = "a directory of refs that is somewhere else"; /* as git-new-workdir makes them */
-    puts_to(P("%s/info/heads/x", own), P("%H\n", &side)), CHECK(!in(dir, 0, "branch -D side"));
-    if (ag_symlink(U, "../../info/heads", P("%s/refs/heads/there", own))) CHECK(!in(dir, 0, "gc --prune=now") && is(dir, "rev-parse there/x", P("%H\n", &side)) && !in(dir, 0, "cat-file -e there/x") && !faults(dir, "--json fsck --strict", 0));
     done(&t);
 }
 
@@ -2972,6 +2969,189 @@ static void every_ref(void) { /* fsck: each ref is read on its own, and whatever
     ag_unlink(U, P("%s/FETCH_HEAD", own)), done(&t);
 }
 
+/* gc in each way fails, and nothing below dir changes */
+static int gc_refuses(const char *at, const char *dir) {
+    static const char *const lines[] = {"gc --prune=now", "--json gc --prune=now", "gc", "gc --no-prune", 0};
+    tree before = {0};
+    int i, ok = 1;
+    walk(&before, dir, 1);
+    for (i = 0; lines[i]; i++) ok &= in(at, 0, lines[i]) == 1 && as_it_was(dir, &before);
+    return ok && clean(dir);
+}
+static void refs_when_cancelled(agit *g, void *arg) {
+    size_t n;
+    (void)arg, g->rt->cancel = 1, ag_refs(g, "refs/", &n);
+}
+
+static void refs_behind_links(void) { /* a link below refs/ can lead anywhere: it is an error of its own; nothing behind it is read, shown, written or removed */
+    static const struct {
+        const char *at, *to; /* "/x": x in the directory outside */
+    } ways[] = {{"refs/heads/ext", "/"}, {"refs/heads/ext", "/victim"}, {"refs/heads/ext", "/notes"}, {"refs/heads/ext", "."}, {"refs/heads/ext", ".."}, {"refs/heads/ext", "main"}, {"refs/heads/ext", "nowhere"}, {"refs/heads/ext", "../../info/more"}, {"refs/tags", "/"},
+                {"refs/ext", "/"}, {"refs/bisect", "/"}, {"worktrees/w/refs/bisect", "/"}, {"worktrees/w/refs/worktree", "/victim"}, {"worktrees/w/refs/rewritten", "."}, {"worktrees/w/refs", "/"}, {0, 0}};
+    const char *dir = P("%s/r5-p0-01", W), *own = P("%s/.git", dir), *out = P("%s/r5-p0-01.out", W), *file;
+    agit_oid side, id, lonely;
+    tree fresh = {0}, theirs = {0};
+    text t = {0};
+    seen names;
+    agit *g;
+    int64_t live, n;
+    int i, k, more, main_tree;
+    add_side(dir, &side), memset(&names, 0, sizeof names);
+    now_at = "cancelled", CODE(AGIT_ERR_CANCELLED, run_in(dir, refs_when_cancelled, 0));
+    puts_to(P("%s/victim", out), P("%H\n", &side)), puts_to(P("%s/notes", out), "ref: SECRET\n"), puts_to(P("%s/.hidden", out), "SECRET\n"), puts_to(P("%s/bisect/victim", out), "ref: SECRET\n"), puts_to(P("%s/info/more/victim", own), P("%H\n", &side));
+    lonely = put_raw(dir, AGIT_BLOB, "nobody names it\n", 16), walk(&fresh, dir, 1), walk(&theirs, out, 1);
+    if (!ag_symlink(U, "nowhere", P("%s/link", W))) return; /* Windows, when this user may not make links: interop_parity.py has junctions */
+    for (i = 0; ways[i].at; i++) {
+        file = P("%s/%s", own, ways[i].at), main_tree = !ag_starts(ways[i].at, "worktrees");
+        now_at = P("%s -> %s", ways[i].at, ways[i].to);
+        ag_mkparents(U, file), ag_rmtree(U, file);
+        CHECK(!!ag_symlink(U, *ways[i].to == '/' ? P("%s%s", out, ways[i].to) : ways[i].to, file));
+        CHECK(gc_refuses(dir, dir));
+        CHECK(faults(dir, "--json fsck --strict", ag_ends(ways[i].at, "w/refs") ? "/worktrees/w/refs' is behind a symbolic link" : P("%s/' is a symbolic link, and not followed", ways[i].at)) == 1);
+        puts_to(P("%s/refs/heads/z", own), ZEROS "\n");
+        CHECK(in(dir, &t, "--json fsck --strict") == 1 && strstr(t.p, "the ref 'refs/heads/z' names it") && !strstr(t.p, "SECRET") && !strstr(t.p, "hidden") && !strstr(t.p, "victim") && !strstr(t.p, "notes") && !strstr(t.p, "ext/ext"));
+        CHECK((!strstr(t.p, P("{\"type\":\"blob\",\"id\":\"%H\"}", &lonely))) == ag_ends(ways[i].at, "w/refs")); /* nobody knows what all of its refs name */
+        ag_unlink(U, P("%s/refs/heads/z", own));
+        g = opened(dir), names.t.n = 0;
+        puts_to(P("%s/refs/remotes/origin/HEAD", own), P("ref: %s\n", ways[i].at)), puts_to(P("%s/packed-refs", own), P("%H %s\n%H %s/victim\n", &side, main_tree ? ways[i].at : "refs/heads/ext", &side, main_tree ? ways[i].at : "refs/heads/ext"));
+        CODE(0, agit_ref_each(g, 0, each, &names)), CHECK(strstr(names.t.p, "refs/heads/main ") && (!strstr(names.t.p, "victim")) == main_tree && (!main_tree || !strstr(names.t.p, P("%s ", ways[i].at))));
+        CHECK(g->bad_refs);
+        if (main_tree) {
+            CODE(AGIT_ERR_CORRUPT, agit_ref_read(g, P("%s/victim", ways[i].at), &id));
+            CHECK((cmd(g, 0, "branch ext/new") || !ag_starts(ways[i].at, "refs/heads/")) && cmd(g, 0, "branch -D ext/victim"));
+            puts_to(P("%s/HEAD", own), P("ref: %s/notes\n", ways[i].at));
+            CHECK(in(dir, &t, "--json fsck") == 1 && !strstr(t.p, "SECRET"));
+        }
+        agit_free(g), restore(dir, &fresh);
+        CHECK(as_it_was(out, &theirs) && !in(dir, 0, "fsck --strict"));
+    }
+    now_at = "every allocation, with a link";
+    CHECK(!!ag_symlink(U, out, P("%s/refs/heads/ext", own))), fresh.n = 0, walk(&fresh, dir, 1);
+    for (n = 0, more = 1; more; n++) {
+        live = ag_test_live(), g = opened(dir), ag_test_fail_at(n, -1);
+        i = cmd(g, 0, n & 1 ? "fsck" : "gc --prune=now"), more = ag_test_count(0) > n;
+        ag_test_fail_at(-1, -1), agit_free(g);
+        CHECK(i == 1 && ag_test_live() == live);
+    }
+    CHECK(n > 50 && as_it_was(dir, &fresh) && as_it_was(out, &theirs)), ag_unlink(U, P("%s/refs/heads/ext", own));
+    now_at = "directories with two links each to the next one";
+    for (i = 0; i < 20; i++)
+        for (k = 0; k < 2; k++) file = P("%s/refs/heads/dag/%d/%d", own, i, k), ag_mkparents(U, file), CHECK(!!ag_symlink(U, P("../%d", i + 1), file));
+    n = ag_test_count(0), CHECK(faults(dir, "--json fsck --strict", "refs/heads/dag/19/1/' is a symbolic link") == 40 && gc_refuses(dir, dir) && ag_test_count(0) - n < 100000);
+    ag_rmtree(U, P("%s/refs/heads/dag", own));
+    now_at = "refs/ itself is a link"; /* as git-new-workdir makes it: the files are those of another repository, too */
+    ag_rename(U, P("%s/refs", own), P("%s/refs", out)), CHECK(!!ag_symlink(U, P("%s/refs", out), P("%s/refs", own)));
+    theirs.n = 0, walk(&theirs, out, 1);
+    CHECK(!in(dir, 0, "gc --prune=now") && as_it_was(out, &theirs) && is(dir, "rev-parse side", P("%H\n", &side)) && !faults(dir, "--json fsck --strict", 0));
+    done(&t), done(&names.t);
+}
+
+static void refs_of_each_tree(void) { /* refs/bisect, refs/worktree and refs/rewritten of every working tree count, wherever gc and fsck are started */
+    static const char *const names[] = {"refs/bisect/bad", "refs/worktree/a/b", "refs/rewritten/x", 0}, *const homes[] = {"", "worktrees/w/", 0};
+    static const char *const bad[] = {"corrupt\n", "", ZEROS "\n", NOWHERE "\n", "ref: ../config\n", "ref: HEAD~\n", 0};
+    const char *dir = P("%s/r5-p1-01", W), *own = P("%s/.git", dir), *packed = P("%s/packed-refs", own), *view[2], *file, *shown;
+    agit_oid side, main_id;
+    tree fresh = {0};
+    text t = {0};
+    agit *g;
+    int64_t live, n;
+    int h, i, k, v, more;
+    add_side(dir, &side);
+    view[0] = dir, view[1] = P("%s.w", dir), puts_to(P("%s/.git", view[1]), P("gitdir: %s/worktrees/w\n", own));
+    CHECK(!in(dir, 0, "branch -D side") && is(view[1], "rev-parse --git-dir", P("%s/worktrees/w\n", own)));
+    walk(&fresh, dir, 1);
+    for (h = 0; homes[h]; h++)
+        for (i = 0; names[i]; i++)
+            for (v = 0; v < 2; v++) {
+                now_at = P("%s%s, from the %s tree", homes[h], names[i], v ? "other" : "main");
+                file = P("%s/%s%s", own, homes[h], names[i]), shown = P("%s%s", h == v ? "" : P("%s/%s", own, homes[h]), names[i]);
+                puts_to(file, P("%H\n", &side));
+                for (k = 0; k < 4; k++) CHECK(!in(view[(v + k) & 1], 0, k < 2 ? "gc --prune=now" : "fsck --strict") && holds(file, P("%H\n", &side)) && !in(dir, 0, P("cat-file -e %H", &side)) && !strstr(ag_slurp(U, packed, 1 << 20, 0), names[i]));
+                for (k = 0; bad[k]; k++) {
+                    now_at = P("%s%s is '%S', from the %s tree", homes[h], names[i], bad[k], strcspn(bad[k], "\n"), v ? "other" : "main");
+                    puts_to(file, bad[k]);
+                    CHECK(gc_refuses(view[v], dir) && faults(view[v], "--json fsck --strict", P("'%s'", shown)) == 1 + (k == 3) && in(view[v], 0, "fsck --no-dangling") == 1 && !in(dir, 0, P("cat-file -e %H", &side)));
+                }
+                now_at = P("%s%s leads to a branch that has gone", homes[h], names[i]);
+                puts_to(file, "ref: refs/heads/gone\n");
+                CHECK(!in(view[v], 0, "gc --prune=now") && faults(view[v], "--json fsck --strict", P("%s is damaged: it leads to 'refs/heads/gone'", shown)) == 1 && in(dir, 0, P("cat-file -e %H", &side)) == 1);
+                restore(dir, &fresh);
+            }
+    now_at = "one that is in packed-refs already"; /* nobody puts them there now; a file of the same name in another tree is another ref */
+    g = opened(dir), CODE(0, agit_rev_parse(g, "HEAD", &main_id)), agit_free(g);
+    puts_to(P("%s/worktrees/w/refs/worktree/a", own), P("%H\n", &main_id)), puts_to(packed, P("%H refs/worktree/a\n%H refs/worktree/b\n", &side, &side)), puts_to(P("%s/worktrees/w/refs/worktree/b", own), P("%H\n", &side));
+    for (v = 0; v < 2; v++) CHECK(!in(view[!v], 0, "gc --prune=now") && strstr(ag_slurp(U, packed, 1 << 20, 0), P("%H refs/worktree/a\n%H refs/worktree/b\n", &side, &side)) && has(P("%s/worktrees/w/refs/worktree/b", own)) && holds(P("%s/worktrees/w/refs/worktree/a", own), P("%H\n", &main_id)) && is(dir, "rev-parse refs/worktree/a", P("%H\n", &side)));
+    restore(dir, &fresh);
+    now_at = "every allocation, from the other tree";
+    file = P("%s/refs/worktree/a", own), puts_to(file, P("%H\n", &side));
+    for (n = 0, more = 1; more; n += 1 + n / 30) {
+        live = ag_test_live(), g = opened(view[1]), ag_test_fail_at(n, -1);
+        i = cmd(g, 0, "gc --prune=now"), more = ag_test_count(0) > n;
+        ag_test_fail_at(-1, -1);
+        CHECK((i == 0 || more) && agit_exists(g, &side) == 1);
+        agit_free(g), CHECK(ag_test_live() == live && holds(file, P("%H\n", &side)));
+    }
+    CHECK(n > 50 && clean(dir)), done(&t);
+}
+
+static void what_files_hide(void) { /* the file of a ref counts and not packed-refs, also when nothing can be done with the file */
+    static const char *const places[] = {"refs/heads/old", "refs/remotes/origin/HEAD", "refs/tags/old", "refs/odd/x/y", 0};
+    static const struct {
+        const char *text;
+        int code;
+    } ways[] = {{"ref: refs/heads/gone\n", AGIT_ERR_NOTFOUND}, {"corrupt\n", AGIT_ERR_CORRUPT}, {"", AGIT_ERR_CORRUPT}, {"ref: ../config\n", AGIT_ERR_SECURITY}, {"ref: refs/heads/ring\n", AGIT_ERR_LIMIT}, {0, 0}};
+    static const char *const bad[] = {"%H config\n", "%H foo/bar\n", "%H HEAD\n", "%H refs\n", "%H refs/\n", "%H refs/heads/a..b\n", "%H refs/heads/z\n^%H\n^%H\n", "%H refs/heads/z\n^" ZEROS "\n^" NOWHERE "\n", "^%H\n", "# x\n^%H\n", ZEROS " config\n", 0};
+    const char *dir = P("%s/r5-p1-02", W), *own = P("%s/.git", dir), *packed = P("%s/packed-refs", own), *file, *all = "# pack-refs with: peeled fully-peeled sorted \n";
+    agit_oid side, main_id, tag, blob, id;
+    tree fresh = {0};
+    text t = {0};
+    seen names;
+    agit *g;
+    int i, k;
+    add_side(dir, &side), memset(&names, 0, sizeof names);
+    CHECK(!in(dir, 0, "branch -D side"));
+    g = opened(dir), CODE(0, agit_rev_parse(g, "HEAD", &main_id)), CODE(0, agit_ref_read(g, "refs/tags/v2", &tag)), agit_free(g);
+    for (k = 0; k < 4; k++) all = P("%s%H %s\n", all, &side, places[k == 0 ? 0 : k == 1 ? 3 : k == 2 ? 1 : 2]);
+    puts_to(packed, all), walk(&fresh, dir, 1);
+    g = opened(dir);
+    for (k = 0; places[k]; k++)
+        for (i = 0; ways[i].text; i++) {
+            now_at = P("%s is '%S'", places[k], ways[i].text, strcspn(ways[i].text, "\n"));
+            file = P("%s/%s", own, places[k]);
+            CODE(0, agit_ref_read(g, places[k], &id)), CHECK(ag_oid_eq(&id, &side));
+            if (i == 4) puts_to(P("%s/refs/heads/ring", own), "ref: refs/heads/ring\n");
+            puts_to(file, ways[i].text), names.t.n = 0;
+            CODE(ways[i].code, agit_ref_read(g, places[k], &id));
+            CODE(0, agit_ref_each(g, 0, each, &names)), CHECK(!strstr(names.t.p, P("%s ", places[k])) && strstr(names.t.p, places[(k + 1) % 4]) && strstr(names.t.p, "refs/heads/main ") && g->bad_refs == (i > 0));
+            CHECK(!cmd(g, &t, "branch -a") && strstr(t.p, "* main\n") && (!strstr(t.p, "  old\n")) == !k && !cmd(g, 0, "log --all") && cmd(g, 0, "gc --prune=now") == (i > 0));
+            CHECK((i == 0) != !strcmp(ag_slurp(U, packed, 1 << 20, 0), all) && agit_exists(g, &side) == 1);
+            restore(dir, &fresh), names.t.n = 0;
+            CODE(0, agit_ref_each(g, 0, each, &names)), CHECK(strstr(names.t.p, P("%s ", places[k]))); /* when the file has gone, the other one is seen again */
+        }
+    for (k = 0; k < 2; k++)
+        for (i = 0; bad[i]; i++) {
+            now_at = P("packed-refs has '%s'%s", bad[i], k ? " behind others" : "");
+            puts_to(packed, P("%s%s", k ? all : "", P(bad[i], &side, &side, &side)));
+            if (k && strchr("^#", *bad[i])) puts_to(packed, P("%H refs/heads/y\n^%H\n%s", &side, &side, P(bad[i], &side)));
+            CHECK(gc_refuses(dir, dir) && faults(dir, "--json fsck --strict", "/packed-refs' is damaged") >= 1);
+            CODE(AGIT_ERR_CORRUPT, agit_ref_each(g, 0, each, &names)), CODE(AGIT_ERR_CORRUPT, agit_ref_read(g, "refs/heads/old", &id)), CODE(0, agit_ref_read(g, "HEAD", &id));
+            restore(dir, &fresh), CODE(0, agit_ref_each(g, 0, each, &names));
+        }
+    agit_free(g);
+    for (k = 0; k < 2; k++) {
+        now_at = P("what packed-refs says of a tag, %s", k ? "branch -D" : "gc"); /* it is not believed, only what the tag says itself */
+        ag_unlink(U, P("%s/refs/tags/v2", own));
+        puts_to(packed, P("%H refs/heads/old\n^" NOWHERE "\n%H refs/heads/z\n%H refs/tags/v2\n^" ZEROS "\n", &side, &side, &tag));
+        CHECK(!in(dir, 0, k ? "branch -D z" : "gc --prune=now") && strstr(ag_slurp(U, packed, 1 << 20, 0), P("%H refs/tags/v2\n^%H\n", &tag, &main_id)) && !strstr(ag_slurp(U, packed, 1 << 20, 0), "^" NOWHERE) && !strstr(ag_slurp(U, packed, 1 << 20, 0), "^" ZEROS));
+        restore(dir, &fresh);
+    }
+    now_at = "refs that cannot be listed, and HEAD is no commit"; /* it is not left to the branch that nobody looks at */
+    blob = put_raw(dir, AGIT_BLOB, "no commit\n", 10), puts_to(P("%s/refs/heads/main", own), P("%H\n", &blob));
+    for (file = P("%s/refs/heads/a", own), i = 0; i < 66; i++) file = P("%s/a", file);
+    ag_mkdirs(U, file), CHECK(faults(dir, "--json fsck --strict", "HEAD is no commit") >= 2 && faults(dir, "--json fsck --strict", "is too deep") >= 2);
+    done(&t), done(&names.t);
+}
+
 static const struct part {
     const char *name;
     void (*fn)(void);
@@ -2986,7 +3166,7 @@ static const struct part {
              {"b-p2-01", cut_answers},
 #endif
              {"b-p2-02", used_again}, {"b-p2-03", odd_values},
-             {"a-r1-p0-1", own_trees}, {"a-r1-p0-2", false_trees}, {"a-r1-p1-1", false_types}, {"r2-p1-01", only_commits}, {"r2-p1-02", fsck_of_head}, {"r2-p2-01", false_skips}, {"r3-p1-01", amend_where_cut}, {"r3-p1-02", merge_heads}, {"r3-p1-03", damaged_heads}, {"r4-p1-01", gc_must_know}, {"r4-p1-02", every_ref},
+             {"a-r1-p0-1", own_trees}, {"a-r1-p0-2", false_trees}, {"a-r1-p1-1", false_types}, {"r2-p1-01", only_commits}, {"r2-p1-02", fsck_of_head}, {"r2-p2-01", false_skips}, {"r3-p1-01", amend_where_cut}, {"r3-p1-02", merge_heads}, {"r3-p1-03", damaged_heads}, {"r4-p1-01", gc_must_know}, {"r4-p1-02", every_ref}, {"r5-p0-01", refs_behind_links}, {"r5-p1-01", refs_of_each_tree}, {"r5-p1-02", what_files_hide},
              {"sweep-api", sweep_api}, {"sweep-writes", sweep_writes}, {"sweep-memory", sweep_memory}};
 
 typedef struct wish {

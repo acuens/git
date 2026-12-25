@@ -1080,9 +1080,46 @@ def part_audit():
             check((a[1].rc == 0) == (how == "fine") and a[2] and a[3] and (b[1].rc == 0) == (how != "refuse"), "gc, " + what)
             check(a[0].rc == 0 if how == "fine" and "gone" not in text else a[0].rc == 1, "fsck, " + what)
             check(a[0].rc != 0 or b[0].rc == 0, "fsck where git finds something, " + what)
-    if not WIN:  # as git-new-workdir makes them
-        write(r, ".git/info/heads/x", side + "\n"), os.remove(os.path.join(r, ".git", "refs", "heads", "side")), os.symlink("../../info/heads", os.path.join(r, ".git", "refs", "heads", "there"))
-        ok(ag(r, "gc", "--prune=now"), "gc, a directory of refs is a link"), ok(gt(r, "cat-file", "-e", "there/x^{tree}"), "its commit is there")
+    # R5-P0-01, R5-P1-01, R5-P1-02: links below refs/, what belongs to one working tree, and what packed-refs has of the same name
+    base = area("audit-hidden")
+    r, w = os.path.join(base, "r"), ".git/worktrees/w/"
+    new_repo(r, gt), gt(r, "config", "core.logallrefupdates", "false"), write(r, "a", "1\n"), gt(r, "add", "a"), gt(r, "commit", "-q", "-m", "1")
+    here = gt(r, "rev-parse", "main").out.decode().strip()
+    lonely = gt(r, "commit-tree", "-m", "only one ref names it", gt(r, "log", "-1", "--format=%T").out.decode().strip()).out.decode().strip()
+    write(r, w + "HEAD", here + "\n"), write(r, w + "commondir", "../..\n"), write(r, ".git/more/x", lonely + "\n"), check(len(lonely) == 40, "a commit that nobody names")
+    own, old = ["bisect/bad", "worktree/x", "rewritten/a/b"], "%s refs/heads/old\n" % lonely
+    # file, text, where gc runs, does git keep the commit, does gc succeed: with git, here. Here it is kept unless gc succeeds and says nothing
+    cases = [(at + "refs/" + n, lonely + "\n", v, (at == ".git/") == (v == "r"), True, True) for at in (".git/", w) for n in own for v in ("r", "w")]
+    cases += [(at + "refs/bisect/bad", text, "r", at == ".git/", at != ".git/", False) for at in (".git/", w) for text in ("corrupt\n", zero + "\n", seven + "\n")]
+    cases += [("packed-refs", here + text, "r", False, True, False) for text in (" config\n", " foo/bar\n", " HEAD\n")] + [("packed-refs", text, "r", True, False, False) for text in ("^%s\n" % here, "%s refs/heads/z\n^%s\n^%s\n" % (here, here, here))]
+    cases += [("hidden", "ref: refs/heads/gone\n", "r", False, True, True), ("hidden", "corrupt\n", "r", True, False, False)]
+    cases += [("link", to, "r", True, True, False) for to in ("r/.git/more", "out")] + [("link", "r/.git/refs/heads", "r", False, None, False)]
+
+    def hidden(job):
+        name, text, where, kept, git_ok, ag_ok = job
+        both = []
+        for who, tool in (("a", ag), ("b", gt)):
+            top = os.path.join(base, "%s%d" % (who, cases.index(job)))
+            d, tree = os.path.join(top, "r"), os.path.join(top, "w")
+            shutil.copytree(r, d), write(tree, ".git", "gitdir: %s/%s\n" % (d.replace(os.sep, "/"), w[:-1])), write(d, w + "gitdir", tree.replace(os.sep, "/") + "/.git\n"), write(top, "out/x", lonely + "\n"), write(top, "out/.hidden", "SECRET\n")
+            file = ".git/refs/heads/old" if name == "hidden" else ".git/packed-refs" if name == "packed-refs" else name
+            if name == "link":
+                link(os.path.join(top, *text.split("/")), os.path.join(d, ".git", "refs", "heads", "there"))
+            else:
+                write(d, file, text), name == "hidden" and write(d, ".git/packed-refs", old)
+            view = d if where == "r" else tree
+            log, look, tidy = tool(d, "log", "--all", "--format=%H"), tool(view, "fsck", "--strict"), tool(view, "gc", "-q", "--prune=now")
+            stays = os.path.exists(os.path.join(top, "out", "x")) if name == "link" else tidy.rc == 0 and name == "packed-refs" or read(d, file) == text.encode()
+            name != "packed-refs" or os.remove(os.path.join(d, ".git", "packed-refs"))
+            both.append((log, look, tidy, stays, gt(d, "cat-file", "-t", lonely).out == b"commit\n"))
+            rmtree(top)
+        return job, both
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for (name, text, where, kept, git_ok, ag_ok), (a, b) in pool.map(hidden, cases):
+            what = "%s is %r, from %s: %r %r" % (name, text, where, a, b)
+            check((a[2].rc == 0) == ag_ok and a[3] and a[4] == (name != "hidden" or not ag_ok) and (git_ok is None or (b[2].rc == 0) == git_ok) and (b[3] or name == "link") and b[4] == kept, "gc, " + what)
+            check((a[1].rc == 0) == (ag_ok and name != "hidden") and (a[1].rc != 0 or b[1].rc == 0) and b"SECRET" not in a[1].err + a[2].err + a[0].err, "fsck, " + what)
+            check(name != "hidden" or sorted(a[0].out.split()) == sorted(b[0].out.split()) == [here.encode()] or b[0].rc != 0 and a[0].out.split() == [here.encode()], "what is hidden, " + what)
 
 
 PARTS = ["twin", "walk", "diffs", "paths", "ignore", "packs", "revs", "archive", "local", "http", "config", "audit"]

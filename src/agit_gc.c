@@ -72,16 +72,21 @@ static void live(agit *g, ids *l, const char *name, const agit_oid *id) {
     add_id(g, l, id);
 }
 
+static void live_refs(agit *g, ids *l, const char *dir, int raw) {
+    size_t n = 0, i;
+    ag_ref_ent *a = ag_refs_raw(g, dir, "refs/", raw, &n);
+    if (g->bad_refs) ag_fail(g, AGIT_ERR_CORRUPT, "a ref is damaged, fsck says which: nothing is removed");
+    for (i = 0; i < n; i++) live(g, l, *dir ? ag_str(g, "%s/%s", dir, a[i].name) : a[i].name, &a[i].id);
+}
+
 /* what nobody names is removed: so all that can name something must be read, or nothing is; all 0: only the refs */
 static void roots(agit *g, ids *l, int all) {
     size_t n = 0, i;
-    ag_ref_ent *a = ag_refs(g, "refs/", &n);
     agit_oid id;
-    char **dirs, *last;
-    if (g->bad_refs) ag_fail(g, AGIT_ERR_CORRUPT, "a ref is damaged, fsck says which: nothing is removed");
-    for (i = 0; i < n; i++) live(g, l, a[i].name, &a[i].id);
-    dirs = trees(g, &n);
+    char **dirs = trees(g, &n), *last;
+    live_refs(g, l, "", 0);
     for (i = 0; i < n; i++) {
+        live_refs(g, l, dirs[i], 2);
         if (ag_ref_in(g, dirs[i], "HEAD", &id, &last)) live(g, l, ag_str(g, "%s/HEAD", dirs[i]), &id);
         else if (!ag_starts(last, "refs/heads/")) ag_fail(g, AGIT_ERR_CORRUPT, "'%s/HEAD' leads to '%s', and that is not there: nothing is removed", dirs[i], last);
         if (all) add_heads(g, l, dirs[i], 7);
@@ -280,22 +285,23 @@ static void compare(agit *g, void *arg) { /* what it is with what is said of it,
 static void look_at_ref(agit *g, void *arg) {
     const one *x = (const one *)arg;
     check *k = x->k;
-    const char *path = x->dir && strcmp(x->dir, g->dir) ? ag_str(g, "%s/HEAD", x->dir) : x->path, *name = ag_safe(g, path, strlen(path));
+    const char *path = x->dir && strcmp(x->dir, g->dir) ? ag_str(g, "%s/%s", x->dir, x->path) : x->path, *name = ag_safe(g, path, strlen(path));
+    const int head = !strcmp(x->path, "HEAD");
     agit_oid id;
     char *last = 0;
     uint32_t v;
     int type;
     if (x->id) id = *x->id;
-    else if (!ag_ref_in(g, x->dir, x->path, &id, &last)) {
-        if (!ag_ref_ok(last, 1)) complain(g, k, 0, ag_str(g, "'%s' is no name of a ref", name));
-        else if (x->dir ? !ag_starts(last, "refs/heads/") : strcmp(last, x->path)) complain(g, k, 0, ag_str(g, "%s is damaged: it leads to '%s', and that is not there", name, last));
+    else if (!ag_ref_in(g, x->dir ? x->dir : g->dir, x->path, &id, &last)) {
+        if (!ag_ref_ok(last, 1)) complain(g, k, 0, ag_str(g, ag_ends(last, "/") ? "'%s' is a symbolic link, and not followed" : "'%s' is no name of a ref", name));
+        else if (head ? !ag_starts(last, "refs/heads/") : strcmp(last, x->path)) complain(g, k, 0, ag_str(g, "%s is damaged: it leads to '%s', and that is not there", name, last));
         return; /* or it is not yet born, or gone since */
     }
     add_id(g, &k->left, &id);
-    if (x->dir && ag_starts(last, "refs/heads/")) return; /* it is looked at as a branch */
+    if (!k->blind && head && ag_starts(last, "refs/heads/")) return; /* it is looked at as a branch */
     v = *ag_map_at(g, &k->map, &id, 1), type = type_of(g, &id, v);
     if (v & BROKEN) return;
-    if (x->dir) { /* when there is no such object, follow() says it */
+    if (head) { /* when there is no such object, follow() says it */
         if (ag_oid_zero(&id)) complain(g, k, &id, ag_str(g, "%s is all zeros", name)); /* but not this: add_id() leaves it out */
         else if (type && type != AGIT_COMMIT) complain(g, k, &id, ag_str(g, "%s is no commit", name));
     } else if (!type) complain(g, k, &id, ag_str(g, "the ref '%s' names it, but there is no such object", name));
@@ -305,7 +311,7 @@ static void look_at_ref(agit *g, void *arg) {
 static void look_at_refs(agit *g, void *arg) { /* each is read on its own: one that is damaged does not hide the others */
     one x = *(const one *)arg;
     size_t i, n = 0;
-    ag_ref_ent *refs = ag_refs_raw(g, "refs/", x.what, &n);
+    ag_ref_ent *refs = ag_refs_raw(g, x.dir, "refs/", x.what, &n);
     for (i = 0; i < n; i++) x.id = refs[i].sym ? 0 : &refs[i].id, x.path = refs[i].name, try_one(g, look_at_ref, &x);
 }
 
@@ -316,7 +322,8 @@ static void look_at_trees(agit *g, void *arg) {
     size_t i, n = 0;
     char **dirs = trees(g, &n);
     for (i = 0; i < n; i++) {
-        x.dir = dirs[i], x.path = "HEAD", try_one(g, look_at_ref, &x);
+        x.dir = dirs[i], x.path = "HEAD", x.what = 3, try_one(g, look_at_ref, &x);
+        if (strcmp(x.dir, g->dir)) x.k->blind |= try_one(g, look_at_refs, &x);
         for (x.what = 1; x.what < 8; x.what *= 2) x.k->blind |= try_one(g, look_at_heads, &x);
     }
 }
@@ -353,7 +360,7 @@ void ag_cmd_fsck(agit *g, ag_args *a) {
             if (k.map.v[i] >> (SAID + 1)) id = k.map.k[i], x.id = &id, try_one(g, compare, &x);
     while (n != k.map.cap);
     x.id = 0, x.what = 1;
-    if (try_one(g, look_at_refs, &x)) k.blind = 1, x.what = 2, try_one(g, look_at_refs, &x);
+    if (try_one(g, look_at_refs, &x)) k.blind = 1, x.what = 3, try_one(g, look_at_refs, &x);
     k.blind |= try_one(g, look_at_trees, &x);
     for (i = 0; i < k.left.n; i++) *ag_map_at(g, &k.map, &k.left.a[i], 1) |= USED;
     while (k.left.n) id = k.left.a[--k.left.n], x.id = &id, try_one(g, follow, &x);

@@ -493,7 +493,7 @@ int ag_ref_place(const char *name); /* and it is below refs/, HEAD or like ORIG_
 /* 1 and what it names, 0 when there is none. *last (may be NULL): the ref at the end of the symbolic ones, name itself
  * when it is none; also when that one does not exist, as HEAD in a new repository */
 int ag_ref(agit *g, const char *name, agit_oid *id, char **last);
-int ag_ref_in(agit *g, const char *dir, const char *name, agit_oid *id, char **last); /* HEAD of the working tree with this .git directory */
+int ag_ref_in(agit *g, const char *dir, const char *name, agit_oid *id, char **last); /* in the working tree with this .git directory */
 char *ag_symref(agit *g, const char *name); /* what a symbolic ref points to; NULL when it is none */
 void ag_ref_set(agit *g, const char *name, const agit_oid *id, const agit_oid *old, const char *msg);
 int ag_ref_del(agit *g, const char *name, const agit_oid *old); /* 0 when it was not there; a symbolic one itself */
@@ -506,12 +506,13 @@ int ag_reflog_at(agit *g, const char *name, size_t nth, agit_oid *old, agit_oid 
 typedef struct ag_ref_ent {
     char *name;
     agit_oid id, peeled;
-    int has_peeled, score; /* score: for sorting */
+    int has_peeled, score, skip; /* score: for sorting */
     char *sym;
 } ag_ref_ent;
 ag_ref_ent *ag_refs(agit *g, const char *prefix, size_t *n); /* by name */
-/* raw 1: every file, whatever is in it, with sym set and without id; 2: and nothing of packed-refs, which cannot be read */
-ag_ref_ent *ag_refs_raw(agit *g, const char *prefix, int raw, size_t *n);
+/* raw 1: every file, whatever is in it, with sym set and without id; 2: nothing of packed-refs. dir: only what belongs to the working
+ * tree with this .git directory, "": only what belongs to none, NULL: what this one sees */
+ag_ref_ent *ag_refs_raw(agit *g, const char *dir, const char *prefix, int raw, size_t *n);
 void ag_packed_add(agit *g, const ag_ref_ent *a, size_t n); /* many at once, straight into packed-refs */
 void ag_pack_refs(agit *g);
 void ag_refs_free(agit *g);

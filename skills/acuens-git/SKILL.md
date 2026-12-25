@@ -122,6 +122,10 @@ none. Bytes that are not UTF-8 become U+FFFD.
   when nobody else is writing). It fails and changes nothing when a ref or a `HEAD` is damaged or names what is not
   there; also where git goes on: a symbolic ref that leads in a circle or to what is no name of a ref, and the `HEAD`
   of any working tree. One that leads to a branch that has gone is all right for `gc`, and an error for `fsck`.
+  What only one working tree has (`refs/bisect/`, `refs/worktree/`, `refs/rewritten/`) counts from all of them.
+- A symbolic link or a junction below `.git/refs/` is not followed: names that go through it are damaged refs, for
+  `fsck` and `gc` too, and all short names are when `.git/refs/tags` is one. `.git/refs` itself may be a link; `gc`
+  leaves the files behind it alone. `packed-refs` is damaged when it names something outside of `refs/`.
 
 Environment as with git: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CEILING_DIRECTORIES`, `GIT_AUTHOR_*`,
 `GIT_COMMITTER_*`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT`,
