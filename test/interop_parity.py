@@ -895,9 +895,12 @@ def part_audit():
     write(outside, "there", "theirs\n"), t.do(lambda r: link(outside, os.path.join(r, "way")))
     for args in (["a", "way/there"], ["-f", "a", "way/there"], ["a", "way/new"], ["d", "way/d"], ["way/there", "c"]):
         bad(ag(t.a, "mv", *args), "mv %s" % " ".join(args))
-    t("mv", "a", "way")
+    if WIN:  # Git for Windows puts the file in the place of the junction, and "mv -f a b/" in that of the file b; git of MSYS2 does not
+        bad(ag(t.a, "mv", "a", "way"), "mv a way")
+    else:
+        t("mv", "a", "way")
     for args in (["a", "new/"], ["-f", "a", "new/"], ["-n", "a", "new/"], ["a", "b/"], ["-f", "a", "b/"], ["a", "b", "new/"], ["d", "new/"], ["a", "new/"]):  # only a directory can become "new/"
-        t("mv", *args)
+        bad(ag(t.a, "mv", *args), "mv -f a b/") if WIN and args == ["-f", "a", "b/"] else t("mv", *args)
     t.state(), t("reset", "-q", "--hard")
     if WIN:
         t.do(lambda r: os.rmdir(os.path.join(r, "way")))
@@ -1127,9 +1130,9 @@ def part_audit():
     gt(r, "config", "core.logallrefupdates", "true"), gt(r, "branch", "side"), gt(r, "branch", "sub/x")
     theirs = {"x": "precious\n", "victim": "precious\n", "commit-graph": "x\n", "commit-graphs/db": "x\n", "packs": "x\n", "HEAD": "ref: SECRET\n", "worktree/.hidden": "SECRET\n", "wt/HEAD": "ref: SECRET\n", "wt/commondir": "../..\n"}
     commit, tidies, looks, heads = "commit -q --allow-empty -m x", "gc -q --prune=now", "fsck --strict", "logs/refs/heads/"
-    # what is a link, to what outside, where, what is run there, does it succeed: with git (None: that depends on its version), here
+    # what is a link, to what outside, where, what is run there, does it succeed: with git (None: that depends on its version, or on whose git for Windows it is), here
     cases = [("logs/HEAD", "", "r", commit, False, False), ("logs", "", "r", commit, True, False), (heads + "main", "", "r", commit, False, False), ("logs", "", "r", "branch new", True, False), (heads + "ext", "", "r", "branch ext/new", True, False), (heads + "sub", "", "r", "branch -D sub/x", True, False)]
-    cases += [(heads + "sub", "", "r", "branch -m sub/x new", True, False), (heads + "new", "", "r", "branch -m side new", True, False), ("logs/HEAD", "", "r", "branch -m main new", False, False), (sub + "commit-graphs", "commit-graphs", "r", tidies, True, True), (sub[:-1], "", "r", tidies, True, False)]
+    cases += [(heads + "sub", "", "r", "branch -m sub/x new", True, False), (heads + "new", "", "r", "branch -m side new", None if WIN else True, False), ("logs/HEAD", "", "r", "branch -m main new", False, False), (sub + "commit-graphs", "commit-graphs", "r", tidies, True, True), (sub[:-1], "", "r", tidies, True, False)]
     cases += [("refs/heads/ext", "", "r", "branch ext/a/b", True, False), ("refs/heads/ext", "", "r", "branch -D ext/a/b", False, False), ("refs/heads/ext", "", "r", "branch -D ext/x", False, False), ("worktrees/w/refs", "", "w", "branch -a", True, True)]
     cases += [(at, to, v, line, None if line == looks else True, False) for at, to, views in (("worktrees/evil", "wt", "rw"), ("worktrees", "", "r"), ("worktrees/w/refs", "", "rw")) for v in views for line in (looks, tidies)]
     if not WIN:  # links to files

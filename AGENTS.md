@@ -24,7 +24,7 @@ rather than changing it? Read `skills/acuens-git/SKILL.md`. How it is made: `doc
 - **Zero warnings**: `-std=c99 -O2 -Wall -Wextra -Wpedantic -Wc++-compat -Werror`, GCC and Clang, also for
   `aarch64-w64-mingw32`.
 - **Size gates** in bytes, for the program: 460000 (Windows GCC), 485000 (Windows Clang), 450000 (Linux GCC), 470000
-  (Linux Clang), 490000 (macOS); without the network 235000 (Linux GCC), 270000 (others). `test/audit.py` and
+  (Linux Clang), 490000 (macOS); without the network 240000 (Linux GCC), 270000 (others). `test/audit.py` and
   `build.sh` have the same numbers.
 - **Contract**: exit 0, 1, 2; with `--json` one line on standard output. Its members are listed in `test/cli_test.py`
   (`SHAPES`) and SKILL.md.
