@@ -37,15 +37,16 @@ static void add_logs(agit *g, ids *l, const char *dir) {
 }
 
 static void add_heads(agit *g, ids *l, const char *dir, int what) { /* of one working tree, 1: HEAD and the like, 2: logs, 4: index */
-    static const char names[] = "HEAD\0ORIG_HEAD\0MERGE_HEAD\0FETCH_HEAD\0CHERRY_PICK_HEAD\0REVERT_HEAD\0REBASE_HEAD\0AUTO_MERGE\0";
-    const char *name;
-    size_t i, n;
+    size_t i, n = 0;
+    const ag_name *a = what & 1 ? ag_list(g, dir, &n) : 0;
     agit_oid id;
     char *s;
     ag_index ix;
-    if (what & 1) AG_EACH(name, names) {
-        s = ag_slurp(g, ag_str(g, "%s/%s", dir, name), 1 << 26, 0);
-        for (; s && *s; s += strcspn(s, "\n"), s += *s == '\n')
+    for (i = 0; i < n; i++) {
+        if (!ag_ref_place(a[i].name) && strcmp(a[i].name, "AUTO_MERGE")) continue;
+        s = ag_str(g, "%s/%s", dir, a[i].name);
+        if (a[i].kind == AG_LINK) ag_fail(g, AGIT_ERR_SECURITY, "'%s' is a symbolic link, and not followed", s);
+        for (s = ag_slurp(g, s, 1 << 26, 0); s && *s; s += strcspn(s, "\n"), s += *s == '\n')
             if (strcspn(s, "\n") >= 40 && ag_oid_hex(s, &id) && ag_has(g, &id)) add_id(g, l, &id); /* FETCH_HEAD may be old */
     }
     if (what & 2) add_logs(g, l, ag_str(g, "%s/logs", dir));
@@ -56,13 +57,17 @@ static void add_heads(agit *g, ids *l, const char *dir, int what) { /* of one wo
         if (!AG_IS_SUB(ix.a[i].mode)) add_id(g, l, &ix.a[i].id);
 }
 
-static char **trees(agit *g, size_t *n) { /* the .git directory of every working tree */
-    ag_name *w = ag_list(g, ag_str(g, "%s/worktrees", g->common), n);
-    char **a = (char **)ag_alloc(g, ag_mul(g, *n + 1, sizeof *a));
+static ag_name *trees(agit *g, size_t *n) { /* the .git directory of every working tree, and links, which are not followed */
+    char *dir = ag_str(g, "%s/worktrees", g->common);
+    ag_stat st;
+    const int link = ag_lstat(g, dir, &st) == AG_LINK;
+    ag_name *w = link ? 0 : ag_list(g, dir, n), *a;
     size_t i, k = 0;
-    a[k++] = g->common;
-    for (i = 0; i < *n; i++)
-        if (w[i].kind != AG_FILE) a[k++] = ag_str(g, "%s/worktrees/%s", g->common, w[i].name);
+    a = (ag_name *)ag_alloc(g, ag_mul(g, *n + 2, sizeof *a));
+    a[k].name = g->common, a[k++].kind = AG_DIR;
+    if (link) a[k].name = dir, a[k++].kind = AG_LINK;
+    for (i = 0; w && i < *n; i++)
+        if (w[i].kind == AG_DIR || w[i].kind == AG_LINK) a[k].name = ag_str(g, "%s/%s", dir, w[i].name), a[k++].kind = w[i].kind;
     *n = k;
     return a;
 }
@@ -72,24 +77,30 @@ static void live(agit *g, ids *l, const char *name, const agit_oid *id) {
     add_id(g, l, id);
 }
 
-static void live_refs(agit *g, ids *l, const char *dir, int raw) {
-    size_t n = 0, i;
-    ag_ref_ent *a = ag_refs_raw(g, dir, "refs/", raw, &n);
+static ag_ref_ent *live_refs(agit *g, ids *l, const char *dir, int raw, size_t *n) {
+    size_t i;
+    ag_ref_ent *a = ag_refs_raw(g, dir, "refs/", raw, n);
     if (g->bad_refs) ag_fail(g, AGIT_ERR_CORRUPT, "a ref is damaged, fsck says which: nothing is removed");
-    for (i = 0; i < n; i++) live(g, l, *dir ? ag_str(g, "%s/%s", dir, a[i].name) : a[i].name, &a[i].id);
+    for (i = 0; i < *n; i++)
+        if (*dir || !a[i].sym) live(g, l, *dir ? ag_str(g, "%s/%s", dir, a[i].name) : a[i].name, &a[i].id);
+    return a;
 }
 
-/* what nobody names is removed: so all that can name something must be read, or nothing is; all 0: only the refs */
+/* what nobody names is removed: so all that can name something must be read, or nothing is; all 0: without logs and index */
 static void roots(agit *g, ids *l, int all) {
-    size_t n = 0, i;
+    size_t n = 0, m = 0, own, i, k;
     agit_oid id;
-    char **dirs = trees(g, &n), *last;
-    live_refs(g, l, "", 0);
+    char *last;
+    const ag_name *tree = trees(g, &n);
+    const ag_ref_ent *refs = live_refs(g, l, "", 0, &m);
     for (i = 0; i < n; i++) {
-        live_refs(g, l, dirs[i], 2);
-        if (ag_ref_in(g, dirs[i], "HEAD", &id, &last)) live(g, l, ag_str(g, "%s/HEAD", dirs[i]), &id);
-        else if (!ag_starts(last, "refs/heads/")) ag_fail(g, AGIT_ERR_CORRUPT, "'%s/HEAD' leads to '%s', and that is not there: nothing is removed", dirs[i], last);
-        if (all) add_heads(g, l, dirs[i], 7);
+        const char *dir = tree[i].name;
+        live_refs(g, l, dir, 2, &own); /* fails for a link */
+        for (k = 0; k < m; k++) /* one that leads to BISECT_HEAD, say, leads to another place in each of them */
+            if (refs[k].sym && ag_ref_in(g, dir, refs[k].name, &id, 0)) live(g, l, refs[k].name, &id);
+        if (ag_ref_in(g, dir, "HEAD", &id, &last)) live(g, l, ag_str(g, "%s/HEAD", dir), &id);
+        else if (!ag_starts(last, "refs/heads/")) ag_fail(g, AGIT_ERR_CORRUPT, "'%s/HEAD' leads to '%s', and that is not there: nothing is removed", dir, last);
+        add_heads(g, l, dir, all ? 7 : 1);
     }
 }
 
@@ -320,9 +331,14 @@ static void look_at_heads(agit *g, void *arg) { add_heads(g, &((const one *)arg)
 static void look_at_trees(agit *g, void *arg) {
     one x = *(const one *)arg;
     size_t i, n = 0;
-    char **dirs = trees(g, &n);
+    const ag_name *tree = trees(g, &n);
     for (i = 0; i < n; i++) {
-        x.dir = dirs[i], x.path = "HEAD", x.what = 3, try_one(g, look_at_ref, &x);
+        x.dir = tree[i].name, x.path = "HEAD", x.what = 3;
+        if (tree[i].kind == AG_LINK) {
+            complain(g, x.k, 0, ag_str(g, "'%s' is a symbolic link, and not followed", ag_safe(g, x.dir, strlen(x.dir)))), x.k->blind = 1;
+            continue;
+        }
+        try_one(g, look_at_ref, &x);
         if (strcmp(x.dir, g->dir)) x.k->blind |= try_one(g, look_at_refs, &x);
         for (x.what = 1; x.what < 8; x.what *= 2) x.k->blind |= try_one(g, look_at_heads, &x);
     }
@@ -448,6 +464,7 @@ static void clean(agit *g, cleaning *c) {
     char **old = 0;
     size_t n_old = 0, cap_old = 0;
     ag_stat st;
+    int info;
     const char *objects = g->odb->dirs[0];
     memset(&start, 0, sizeof start), memset(&all, 0, sizeof all);
     ag_shallow_load(g);
@@ -502,9 +519,10 @@ static void clean(agit *g, cleaning *c) {
     ag_odb_rescan(g);
     ag_loose_each(g, sweep, c);
     for (i = 0; i < 256; i++) ag_rmdir(g, ag_str(g, "%s/%02x", objects, (unsigned)i));
-    if (c->pruned) ag_unlink(g, ag_str(g, "%s/info/commit-graph", objects)), ag_rmtree(g, ag_str(g, "%s/info/commit-graphs", objects));
+    info = ag_lstat(g, ag_str(g, "%s/info", objects), &st) == AG_DIR;
+    if (c->pruned && info) ag_unlink(g, ag_str(g, "%s/info/commit-graph", objects)), ag_rmtree(g, ag_str(g, "%s/info/commit-graphs", objects));
     remove_temporary(g, objects, c->expire), remove_temporary(g, ag_str(g, "%s/pack", objects), c->expire);
-    if (ag_lstat(g, ag_str(g, "%s/info/packs", objects), &st) == AG_FILE) { /* for servers that only hand out files */
+    if (info && ag_lstat(g, ag_str(g, "%s/info/packs", objects), &st) == AG_FILE) { /* for servers that only hand out files */
         ag_buf b = {0};
         ag_name *a = ag_list(g, ag_str(g, "%s/pack", objects), &n);
         for (i = 0; i < n; i++)

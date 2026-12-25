@@ -126,6 +126,9 @@ none. Bytes that are not UTF-8 become U+FFFD.
 - A symbolic link or a junction below `.git/refs/` is not followed: names that go through it are damaged refs, for
   `fsck` and `gc` too, and all short names are when `.git/refs/tags` is one. `.git/refs` itself may be a link; `gc`
   leaves the files behind it alone. `packed-refs` is damaged when it names something outside of `refs/`.
+- The same goes for `HEAD` and names like `ORIG_HEAD`: git still reads a `HEAD` that is a link to `refs/heads/main`,
+  here it must be a file with `ref: refs/heads/main`. And for `.git/worktrees` and what is in it: `fsck` reports a
+  link there, `gc` fails. A command that would write, move or remove a log fails when a part of `.git/logs/...` is one.
 
 Environment as with git: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CEILING_DIRECTORIES`, `GIT_AUTHOR_*`,
 `GIT_COMMITTER_*`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT`,

@@ -588,7 +588,13 @@ int ag_rmdir(agit *g, const char *path) {
 
 void ag_rmtree(agit *g, const char *path) {
     size_t n = 0, i;
-    ag_name *a = ag_list(g, path, &n);
+    ag_stat st;
+    ag_name *a;
+    if (ag_lstat(g, path, &st) != AG_DIR) { /* a link goes, but nothing of what is behind it */
+        ag_unlink(g, path);
+        return;
+    }
+    a = ag_list(g, path, &n);
     for (i = 0; i < n; i++) {
         char *p = ag_str(g, "%s/%s", path, a[i].name);
         if (a[i].kind == AG_DIR) ag_rmtree(g, p);

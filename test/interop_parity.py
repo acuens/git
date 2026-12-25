@@ -1120,6 +1120,70 @@ def part_audit():
             check((a[2].rc == 0) == ag_ok and a[3] and a[4] == (name != "hidden" or not ag_ok) and (git_ok is None or (b[2].rc == 0) == git_ok) and (b[3] or name == "link") and b[4] == kept, "gc, " + what)
             check((a[1].rc == 0) == (ag_ok and name != "hidden") and (a[1].rc != 0 or b[1].rc == 0) and b"SECRET" not in a[1].err + a[2].err + a[0].err, "fsck, " + what)
             check(name != "hidden" or sorted(a[0].out.split()) == sorted(b[0].out.split()) == [here.encode()] or b[0].rc != 0 and a[0].out.split() == [here.encode()], "what is hidden, " + what)
+    # R6-P0-01, R6-P1-02: links in the place of logs, of what gc removes, and of what other working trees have
+    base = area("audit-links")
+    shutil.copytree(r, os.path.join(base, "r"))
+    r, sub = os.path.join(base, "r"), "objects/info/"
+    gt(r, "config", "core.logallrefupdates", "true"), gt(r, "branch", "side"), gt(r, "branch", "sub/x")
+    theirs = {"x": "precious\n", "victim": "precious\n", "commit-graph": "x\n", "commit-graphs/db": "x\n", "packs": "x\n", "HEAD": "ref: SECRET\n", "worktree/.hidden": "SECRET\n", "wt/HEAD": "ref: SECRET\n", "wt/commondir": "../..\n"}
+    commit, tidies, looks, heads = "commit -q --allow-empty -m x", "gc -q --prune=now", "fsck --strict", "logs/refs/heads/"
+    # what is a link, to what outside, where, what is run there, does it succeed: with git (None: that depends on its version), here
+    cases = [("logs/HEAD", "", "r", commit, False, False), ("logs", "", "r", commit, True, False), (heads + "main", "", "r", commit, False, False), ("logs", "", "r", "branch new", True, False), (heads + "ext", "", "r", "branch ext/new", True, False), (heads + "sub", "", "r", "branch -D sub/x", True, False)]
+    cases += [(heads + "sub", "", "r", "branch -m sub/x new", True, False), (heads + "new", "", "r", "branch -m side new", True, False), ("logs/HEAD", "", "r", "branch -m main new", False, False), (sub + "commit-graphs", "commit-graphs", "r", tidies, True, True), (sub[:-1], "", "r", tidies, True, True)]
+    cases += [("refs/heads/ext", "", "r", "branch ext/a/b", True, False), ("refs/heads/ext", "", "r", "branch -D ext/a/b", False, False), ("refs/heads/ext", "", "r", "branch -D ext/x", False, False), ("worktrees/w/refs", "", "w", "branch -a", True, True)]
+    cases += [(at, to, v, line, None if line == looks else True, False) for at, to, views in (("worktrees/evil", "wt", "rw"), ("worktrees", "", "r"), ("worktrees/w/refs", "", "rw")) for v in views for line in (looks, tidies)]
+    if not WIN:  # links to files
+        cases += [("logs/HEAD", "x", "r", commit, True, False), (heads + "sub/x", "x", "r", "branch -D sub/x", True, False), ("worktrees/w/HEAD", "wt/HEAD", "r", looks, None, False), ("worktrees/w/HEAD", "wt/HEAD", "r", tidies, True, False), ("ORIG_HEAD", "wt/HEAD", "r", tidies, True, False)]
+
+    def placed(job, who):  # a copy with the other working tree in its place
+        top = os.path.join(base, "%s%d" % (who, job))
+        d, tree = os.path.join(top, "r"), os.path.join(top, "w")
+        shutil.copytree(r, d), write(tree, ".git", "gitdir: %s/%s\n" % (d.replace(os.sep, "/"), w[:-1])), write(d, w + "gitdir", tree.replace(os.sep, "/") + "/.git\n")
+        return top, d, tree
+
+    def linked(job):
+        at, to, where, line, _, _ = cases[job]
+        both = []
+        for who, tool in (("a", ag), ("b", gt)):
+            top, d, tree = placed(job, who)
+            for name, text in theirs.items():
+                write(top, "out/" + name, text)
+            path = os.path.join(d, ".git", *at.split("/"))
+            rmtree(path) if os.path.isdir(path) else os.path.exists(path) and os.remove(path)
+            os.makedirs(os.path.dirname(path), exist_ok=True), link(os.path.normpath(os.path.join(top, "out", to)), path)
+            x = tool(d if where == "r" else tree, *line.split())
+            files = {os.path.relpath(os.path.join(a, f), os.path.join(top, "out")).replace(os.sep, "/"): read(a, f) for a, _, fs in os.walk(os.path.join(top, "out")) for f in fs}
+            both.append((x, files == {k: v.encode() for k, v in theirs.items()} and len(os.listdir(os.path.join(top, "out"))) == 8, [read(d, ".git/" + f) for f in ("HEAD", "refs/heads/main", "refs/heads/side", "refs/heads/sub/x") if x.rc], gt(base, "--git-dir=" + d + "/.git", "cat-file", "-e", lonely).rc == 0))
+            rmtree(top)
+        return job, both
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for job, (a, b) in pool.map(linked, range(len(cases))):
+            what = "%r: %r %r" % (cases[job], a, b)
+            check((a[0].rc == 0) == cases[job][5] and a[1] and b"SECRET" not in a[0].out + a[0].err and b".hidden" not in a[0].out + a[0].err, "behind a link, " + what)
+            check(not a[0].rc or a[3] and a[2] == [b"ref: refs/heads/main\n"] + [here.encode() + b"\n"] * 3, "nothing is changed, " + what)
+            check(cases[job][4] is None or (b[0].rc == 0) == cases[job][4], "git, " + what)
+    # R6-P1-01: a branch that leads to what each working tree has of its own: git looks at this one's only
+    cases = [(name, at, v, text) for name in ("BISECT_HEAD", "NOTES_MERGE_HEAD", "ORIG_HEAD", "refs/worktree/x") for at in (".git/", w) for v in "rw" for text in (lonely + "\n", "corrupt\n")]
+
+    def leads(job):
+        name, at, where, text = cases[job]
+        both = []
+        for who, tool in (("a", ag), ("b", gt)):
+            top, d, tree = placed(job, who)
+            write(d, ".git/refs/heads/sym", "ref: %s\n" % name), write(d, at + name, text)
+            view, own_view = d if where == "r" else tree, d if at == ".git/" else tree
+            look, tidy, again = tool(own_view, "fsck", "--strict"), tool(view, "gc", "-q", "--prune=now"), tool(view, "gc", "-q", "--prune=now")
+            both.append((look, tidy, again, read(d, at + name) == text.encode(), gt(d, "cat-file", "-e", lonely).rc == 0, gt(own_view, "rev-parse", "-q", "--verify", "refs/heads/sym").out.decode().strip(), gt(own_view, "fsck", "--strict").rc))
+            rmtree(top)
+        return job, both
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for job, (a, b) in pool.map(leads, range(len(cases))):
+            name, at, where, text = cases[job]
+            good, what = text != "corrupt\n", "%r: %r %r" % (cases[job], a, b)
+            check((a[0].rc == 0) == (a[1].rc == 0) == (a[2].rc == 0) == good and a[3] and a[4], "gc, " + what)
+            check(not good or a[5] == lonely and a[6] == 0, "git finds it here, " + what)
+            mine = (at == ".git/") == (where == "r")
+            check((b[1].rc == 0) == (good or not mine or name[:5] != "refs/") and (b[4] or not good or not mine), "git, " + what)
 
 
 PARTS = ["twin", "walk", "diffs", "paths", "ignore", "packs", "revs", "archive", "local", "http", "config", "audit"]
