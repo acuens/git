@@ -276,8 +276,8 @@ static void load(agit *g, void *arg) {
         if ((f = user_file(g, 1)) != 0) read_file(g, f, AG_GLOBAL, 0);
     }
     if (g->common) {
-        read_file(g, ag_str(g, "%s/config", g->common), AG_LOCAL, 0);
-        if (ag_get_bool(g, "extensions.worktreeconfig", 0)) read_file(g, ag_str(g, "%s/config.worktree", g->dir), AG_LOCAL, 0);
+        read_file(g, ag_own(g, g->common, "config"), AG_LOCAL, 0);
+        if (ag_get_bool(g, "extensions.worktreeconfig", 0)) read_file(g, ag_own(g, g->dir, "config.worktree"), AG_LOCAL, 0);
     }
     k = ag_getenv(g, "GIT_CONFIG_COUNT");
     if (k && *k && !ag_number(k, strlen(k), 10, 1000, &n)) ag_fail(g, AGIT_ERR_ARG, "GIT_CONFIG_COUNT is '%s'", k);
@@ -380,7 +380,7 @@ int ag_get_each(agit *g, const char *key, int from, int (*fn)(agit *g, void *ctx
 char *ag_cfg_path(agit *g, int global) {
     char *f;
     ag_stat st;
-    if (!global) return ag_str(g, "%s/config", g->common);
+    if (!global) return ag_own(g, g->common, "config");
     if ((f = ag_getenv(g, "GIT_CONFIG_GLOBAL")) != 0 && *f) return f;
     f = user_file(g, 0);
     if (f && ag_stat_follow(g, f, &st) == AG_FILE && ag_stat_follow(g, user_file(g, 1), &st) != AG_FILE) return f;
@@ -504,9 +504,7 @@ static void set(agit *g, void *arg) {
     }
     ag_put(g, &out, text + copied, n - copied);
     if (!c->done) {
-        char *t = ag_strdup(g, f->path);
-        ag_close(f);
-        ag_unlink(g, t);
+        ag_drop(g, f);
         return;
     }
     ag_write(g, f, out.p, out.n);

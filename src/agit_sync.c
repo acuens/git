@@ -573,7 +573,7 @@ void ag_cmd_pull(agit *g, ag_args *a) {
     ag_need_work(g);
     r = ag_remote_open(g, a->n_rest ? a->rest[0] : 0, 0);
     ag_fetch_run(g, r, a->rest + 1, a->n_rest > 1 ? a->n_rest - 1 : 0, tags, prune, depth, r->name ? ag_str(g, "pull %s", r->name) : "pull");
-    text = ag_slurp(g, ag_str(g, "%s/FETCH_HEAD", g->dir), 1 << 26, 0);
+    text = ag_slurp_own(g, g->dir, "FETCH_HEAD", 1 << 26, 0);
     branch = current_branch(g);
     if (!text || !ag_oid_hex(text, &id) || !ag_starts(text + 40, "\t\t"))
         ag_fail(g, AGIT_ERR_ARG, branch ? "there is nothing to pull into '%s': name the remote and the branch, or set an upstream" : "HEAD is detached: name the remote and the branch",

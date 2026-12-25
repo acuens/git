@@ -3007,7 +3007,7 @@ static void refs_behind_links(void) { /* a link below refs/ can lead anywhere: i
         ag_mkparents(U, file), ag_rmtree(U, file);
         CHECK(!!ag_symlink(U, *ways[i].to == '/' ? P("%s%s", out, ways[i].to) : ways[i].to, file));
         CHECK(gc_refuses(dir, dir));
-        CHECK(faults(dir, "--json fsck --strict", ag_ends(ways[i].at, "w/refs") ? "/worktrees/w/refs' is behind a symbolic link" : P("%s/' is a symbolic link, and not followed", ways[i].at)) == 1);
+        CHECK(faults(dir, "--json fsck --strict", P(ag_ends(ways[i].at, "w/refs") ? "/%s' is a symbolic link, and not followed" : "%s/' is a symbolic link, and not followed", ways[i].at)) == 1);
         puts_to(P("%s/refs/heads/z", own), ZEROS "\n");
         CHECK(in(dir, &t, "--json fsck --strict") == 1 && strstr(t.p, "the ref 'refs/heads/z' names it") && !strstr(t.p, "SECRET") && !strstr(t.p, "hidden") && !strstr(t.p, "victim") && !strstr(t.p, "notes") && !strstr(t.p, "ext/ext"));
         CHECK((!strstr(t.p, P("{\"type\":\"blob\",\"id\":\"%H\"}", &lonely))) == ag_ends(ways[i].at, "w/refs")); /* nobody knows what all of its refs name */
@@ -3039,10 +3039,10 @@ static void refs_behind_links(void) { /* a link below refs/ can lead anywhere: i
         for (k = 0; k < 2; k++) file = P("%s/refs/heads/dag/%d/%d", own, i, k), ag_mkparents(U, file), CHECK(!!ag_symlink(U, P("../%d", i + 1), file));
     n = ag_test_count(0), CHECK(faults(dir, "--json fsck --strict", "refs/heads/dag/19/1/' is a symbolic link") == 40 && gc_refuses(dir, dir) && ag_test_count(0) - n < 100000);
     ag_rmtree(U, P("%s/refs/heads/dag", own));
-    now_at = "refs/ itself is a link"; /* as git-new-workdir makes it: the files are those of another repository, too */
+    now_at = "refs/ itself is a link"; /* as git-new-workdir makes it: the files are those of another repository */
     ag_rename(U, P("%s/refs", own), P("%s/refs", out)), CHECK(!!ag_symlink(U, P("%s/refs", out), P("%s/refs", own)));
     theirs.n = 0, walk(&theirs, out, 1);
-    CHECK(!in(dir, 0, "gc --prune=now") && as_it_was(out, &theirs) && is(dir, "rev-parse side", P("%H\n", &side)) && !faults(dir, "--json fsck --strict", 0));
+    CHECK(gc_refuses(dir, dir) && in(dir, 0, "rev-parse side") == 1 && in(dir, 0, "branch -D side") == 1 && in(dir, 0, "commit --allow-empty -m x") == 1 && faults(dir, "--json fsck --strict", "/refs' is a symbolic link, and not followed") > 0 && as_it_was(out, &theirs));
     done(&t), done(&names.t);
 }
 
@@ -3210,10 +3210,10 @@ static void files_behind_links(void) { /* a link in place of a log, above it, or
             file = P("%s/%s", own, ways[i].at), ag_mkparents(U, file), ag_rmtree(U, file);
             CHECK(!!ag_symlink(U, P("%s%s", out, ways[i].to), file));
             refs.n = logs.n = 0, walk(&refs, P("%s/refs", own), 1), walk(&logs, P("%s/logs", own), 1);
-            g = opened(dir), CHECK(cmd(g, 0, line) == 1 && strstr(agit_error(g), *ways[i].at == 'l' ? "is behind a symbolic link" : "is damaged")), agit_free(g);
+            g = opened(dir), CHECK(cmd(g, 0, line) == 1 && strstr(agit_error(g), *ways[i].at == 'l' ? "is a symbolic link, and not followed" : "is damaged")), agit_free(g);
             CHECK(as_it_was(out, &theirs) && as_it_was(P("%s/refs", own), &refs) && holds(P("%s/HEAD", own), "ref: refs/heads/main\n") && clean(dir));
             CHECK(as_it_was(P("%s/logs", own), &logs));
-            CHECK(!in(dir, 0, "gc --prune=now") == (*ways[i].at == 'l') && as_it_was(out, &theirs));
+            CHECK(gc_refuses(dir, dir) && as_it_was(out, &theirs));
             restore(dir, &fresh);
         }
     for (i = 0; i < 2; i++)
@@ -3233,8 +3233,8 @@ static void files_behind_links(void) { /* a link in place of a log, above it, or
     CHECK(in(P("%s.w", dir), 0, "checkout --detach side") == 1 && as_it_was(out, &theirs)), restore(dir, &fresh);
     for (i = 0; i < 2; i++) {
         now_at = i ? "objects/info is a link" : "objects/info/commit-graphs is a link";
-        file = i ? P("%s/objects/info", own) : graphs, ag_rmtree(U, file), ag_mkparents(U, file), CHECK(!!ag_symlink(U, i ? out : P("%s/commit-graphs", out), file));
-        put_raw(dir, AGIT_BLOB, "nobody names it\n", 16), CHECK(!in(dir, 0, "gc --prune=now") && has(file) == i && as_it_was(out, &theirs) && !in(dir, 0, "fsck --strict"));
+        put_raw(dir, AGIT_BLOB, "nobody names it\n", 16), file = i ? P("%s/objects/info", own) : graphs, ag_rmtree(U, file), ag_mkparents(U, file), CHECK(!!ag_symlink(U, i ? out : P("%s/commit-graphs", out), file));
+        CHECK(i ? gc_refuses(dir, dir) : !in(dir, 0, "gc --prune=now") && !has(file) && !in(dir, 0, "fsck --strict")), CHECK(as_it_was(out, &theirs));
         restore(dir, &fresh);
     }
     now_at = "every allocation";
@@ -3318,8 +3318,12 @@ static void heads_behind_links(void) { /* HEAD and its like, and the directories
         for (v = 0; v < 2; v++) {
             now_at = P("%s -> %s, from the %s tree", ways[i].at, ways[i].to, v ? "other" : "main");
             if (v && !strcmp(ways[i].at, "worktrees")) continue; /* there is none */
+            if (v && !strcmp(ways[i].at, "worktrees/w")) { /* it asks from behind the link */
+                CHECK(in(view[v], &t, "--json fsck --strict") == 1 && strstr(t.p, "/worktrees/w' is a symbolic link, and not followed") && !strstr(t.p, "SECRET") && gc_refuses(view[v], dir));
+                continue;
+            }
             mine = v == ag_starts(ways[i].at, "worktrees/w/"); /* what is wrong is in the working tree that asks */
-            CHECK(in(view[v], &t, "--json fsck --strict") == 1 && strstr(t.p, !v && ag_ends(ways[i].at, "w/refs") ? "/worktrees/w/refs' is behind a symbolic link" : "' is a symbolic link, and not followed") && strstr(t.p, "the ref 'refs/heads/z' names it"));
+            CHECK(in(view[v], &t, "--json fsck --strict") == 1 && strstr(t.p, "' is a symbolic link, and not followed") && strstr(t.p, "the ref 'refs/heads/z' names it"));
             CHECK(!strstr(t.p, "SECRET") && !strstr(t.p, "hidden") && (!strstr(t.p, "\"type\":\"commit\"") || ag_ends(ways[i].at, "w/refs")));
             ag_unlink(U, P("%s/refs/heads/z", own));
             CHECK(gc_refuses(view[v], dir) && !in(dir, 0, P("cat-file -e %H", &side)));
@@ -3348,6 +3352,194 @@ static void heads_behind_links(void) { /* HEAD and its like, and the directories
     done(&t), done(&names.t);
 }
 
+/* What stands behind a link here is good, or a failure would not tell: it fails because of the link, says which one, and changes nothing */
+static int refused(const char *dir, const char *line, const char *file) {
+    tree was = {0};
+    agit *g;
+    int ok;
+    walk(&was, dir, 1);
+    if (agit_new(&g)) exit(3);
+    ok = cmd(g, 0, P("-C %s %s", dir, line)) == 1 && strstr(agit_error(g), P("'%s' is a symbolic link, and not followed", file));
+    if (!ok) printf("     %s: %s\n", line, agit_error(g));
+    agit_free(g);
+    return ok && as_it_was(dir, &was) && clean(dir);
+}
+
+static void lead_away(const char *file, const char *to) { /* what is there is moved to `to`, and a link leads to it */
+    ag_rmtree(U, to), ag_mkparents(U, to), ag_mkparents(U, file);
+    if (has(file)) ag_rename(U, file, to);
+    CHECK(!!ag_symlink(U, to, file));
+}
+
+static void put_pack(agit *g, void *arg) {
+    ag_ipack ip;
+    (void)arg, ag_ipack_begin(g, &ip);
+}
+
+static void objects_behind_links(void) { /* objects/ or a directory in it: nothing is written or removed behind the link. Other stores are only read: they may be anywhere */
+    static const char *const litter[] = {"multi-pack-index", "tmp_obj_x", "tmp_pack_x", "commit-graph", "packs", "00000000000000000000000000000000000000", "pack/multi-pack-index", "pack/tmp_pack_x", 0};
+    static const char *const lines[] = {"gc --prune=now", "--json gc --prune=now", "gc", "gc --auto", "gc --no-prune", 0};
+    const char *dir = P("%s/r7-p0-01", W), *own = P("%s/.git", dir), *out = P("%s/r7-p0-01.out", W), *to = P("%s/x", out), *other = P("%s/r7-p0-01.b", W), *at[5], *file;
+    agit_oid side, id, head;
+    tree fresh = {0}, theirs = {0};
+    agit *g;
+    int64_t live, n;
+    int i, k, more;
+    add_side(dir, &side), id = put_raw(dir, AGIT_BLOB, "brand new\n", 10);
+    g = opened(dir), CODE(0, agit_rev_parse(g, "HEAD", &head)), agit_free(g);
+    at[0] = "objects", at[1] = "objects/info", at[2] = "objects/pack", at[3] = P("objects/%S", P("%H", &id), (size_t)2), at[4] = P("objects/%S", P("%H", &head), (size_t)2);
+    ag_rmtree(U, P("%s/%s", own, at[3])), puts_to(P("%s/new", dir), "brand new\n"), walk(&fresh, dir, 1);
+    if (!ag_symlink(U, "nowhere", P("%s/link4", W))) return; /* Windows, when this user may not make links: interop_parity.py has junctions */
+    for (i = 0; i < 5; i++) {
+        now_at = P("%s is a link", at[i]), file = P("%s/%s", own, at[i]), lead_away(file, to);
+        for (k = 0; litter[k]; k++)
+            if (k < 6 || !i) puts_to(P("%s/%s", to, litter[k]), "precious\n");
+        theirs.n = 0, walk(&theirs, out, 1);
+        for (k = 0; lines[k]; k++) CHECK(refused(dir, lines[k], file) && as_it_was(out, &theirs));
+        CHECK(refused(dir, i < 4 ? "add new" : "log -1", file) && refused(dir, i < 3 ? "commit --allow-empty -m x" : i < 4 ? "hash-object -w new" : "status", file) && as_it_was(out, &theirs));
+        if (i == 2) CODE(AGIT_ERR_SECURITY, run_in(dir, put_pack, 0));
+        CHECK(in(dir, 0, "fsck --strict") == 1 && in(P("%s.w", dir), 0, "gc") == 1 && as_it_was(out, &theirs));
+        if (i == 2)
+            for (k = 0; k < 2; k++)
+                for (n = 0, more = 1; more; n++) {
+                    now_at = P("allocation %d, with a link", (int)n);
+                    live = ag_test_live(), g = opened(dir), ag_test_fail_at(n, -1);
+                    more = (cmd(g, 0, k ? "add new" : "gc --prune=now"), ag_test_count(0) > n);
+                    ag_test_fail_at(-1, -1), CHECK(agit_error(g)[0]), agit_free(g);
+                    CHECK(ag_test_live() == live && as_it_was(out, &theirs));
+                }
+        ag_unlink(U, file), restore(dir, &fresh), CHECK(!in(dir, 0, "gc --no-prune") && !in(dir, 0, "fsck --strict")), restore(dir, &fresh);
+    }
+    now_at = "a link to a directory with nothing in it", file = P("%s/%s", own, at[3]), ag_rmtree(U, out), ag_mkdirs(U, out), CHECK(!!ag_symlink(U, out, file));
+    CHECK(refused(dir, "fsck --strict", file) && !in(dir, 0, "log -1")), restore(dir, &fresh);
+    now_at = "the index of a pack is a link";
+    CHECK(!in(dir, 0, "gc --prune=now")), theirs.n = 0, walk(&theirs, P("%s/objects/pack", own), 0);
+    for (k = 0; k < (int)theirs.n && !ag_ends(theirs.a[k].path, ".idx"); k++) {}
+    file = theirs.a[k].path, lead_away(file, to), CHECK(in(dir, 0, "gc") == 1 && has(file) && has(to) && in(dir, 0, "log -1") == 1), restore(dir, &fresh);
+    now_at = "a store that is shared"; /* named in objects/info/alternates, by a link, and with links in it */
+    CHECK(!in(W, 0, P("init -b main %s", other))), ag_rmtree(U, out), lead_away(P("%s/objects", own), to), lead_away(P("%s/%s", to, at[4] + 8), P("%s/y", out));
+    puts_to(P("%s/.git/objects/info/alternates", other), P("%s/objects\n", own)), puts_to(P("%s/.git/refs/heads/main", other), P("%H\n", &head));
+    theirs.n = 0, walk(&theirs, out, 1);
+    CHECK(!in(other, 0, "reset --hard") && !in(other, 0, "fsck --strict") && !in(other, 0, "commit --allow-empty -m x") && !in(other, 0, "gc --prune=now") && !in(other, 0, "fsck --strict") && as_it_was(out, &theirs));
+}
+
+static void logs_behind_links(void) { /* what gc and fsck read of every working tree: a link is not taken for "there is none" */
+    static const char *const ways[] = {"logs", "logs/refs", "logs/refs/heads/main", "logs/HEAD", "logs/x", "index", "worktrees/w/logs", "worktrees/w/logs/HEAD", "worktrees/w/index", 0};
+    const char *dir = P("%s/r7-p1-01", W), *own = P("%s/.git", dir), *out = P("%s/r7-p1-01.out", W), *view[2], *file, *at, *line = P(ZEROS " " NOWHERE " x <x> 1 +0000\tSECRET\n");
+    agit_oid side;
+    tree fresh = {0}, theirs = {0};
+    text t = {0};
+    int i, k, v, mine;
+    add_side(dir, &side);
+    view[0] = dir, view[1] = P("%s.w", dir), puts_to(P("%s/.git", view[1]), P("gitdir: %s/worktrees/w\n", own));
+    CHECK(!in(dir, 0, "branch -D side") && !in(view[1], 0, "reset --hard")), ag_unlink(U, P("%s/worktrees/w/ORIG_HEAD", own)), walk(&fresh, dir, 1);
+    for (v = 0; v < 2; v++) {
+        now_at = P("logs that are nested without end, of the %s tree", v ? "other" : "main");
+        for (file = P("%s/%slogs", own, v ? "worktrees/w/" : ""), i = 0; i < 66; i++) file = P("%s/a", file);
+        for (ag_mkdirs(U, file), k = 0; k < 2; k++) CHECK(faults(view[k], "--json fsck --strict", "is too deep") == 1 && gc_refuses(view[k], dir));
+        restore(dir, &fresh);
+    }
+    now_at = "logs, 60 deep";
+    for (file = P("%s/logs", own), i = 0; i < 60; i++) file = P("%s/a", file);
+    puts_to(P("%s/b", file), P(ZEROS " %H x <x> 1 +0000\tx\n", &side)), CHECK(!in(view[1], 0, "gc --prune=now") && !in(dir, 0, P("cat-file -e %H", &side))), restore(dir, &fresh);
+    if (!ag_symlink(U, "nowhere", P("%s/link5", W))) return; /* Windows, when this user may not make links: interop_parity.py has junctions */
+    for (i = 0; ways[i]; i++)
+        for (k = 0; k < 3; k++) { /* to what git would read, to a directory with nothing in it, to nothing */
+            at = P("%s/x", out), file = P("%s/%s", own, ways[i]), ag_rmtree(U, out), ag_mkdirs(U, out);
+            if (k < 2 && !strstr(ways[i], "index")) puts_to(ag_ends(ways[i], "HEAD") || ag_ends(ways[i], "main") ? file : P("%s/HEAD", file), line);
+            if (k) ag_rmtree(U, file);
+            lead_away(file, at);
+            if (k == 1) ag_mkdirs(U, at);
+            theirs.n = 0, walk(&theirs, out, 1);
+            for (v = 0; v < 2; v++) {
+                now_at = P("%s -> %s, from the %s tree", ways[i], k == 0 ? "a good one" : k == 1 ? "an empty directory" : "nothing", v ? "other" : "main");
+                CHECK(faults(view[v], "--json fsck --strict", P("'%s' is a symbolic link, and not followed", file)) > 0 && gc_refuses(view[v], dir) && !in(dir, 0, P("cat-file -e %H", &side)));
+                CHECK(in(view[v], &t, "--json fsck") == 1 && !strstr(t.p, "SECRET") && !strstr(t.p, NOWHERE));
+                mine = strstr(ways[i], "index") && v == ag_starts(ways[i], "worktrees");
+                if (mine) CHECK(refused(view[v], "status", file) && refused(view[v], "add -A", file) && refused(view[v], "commit --allow-empty -m x", file) && refused(view[v], "reset --hard", file) && refused(view[v], "ls-files", file));
+                if (mine && !k) env("GIT_INDEX_FILE", file), CHECK(!in(view[v], 0, "status") && !in(view[v], 0, "ls-files")), env("GIT_INDEX_FILE", 0); /* this one can be anywhere */
+            }
+            CHECK(as_it_was(out, &theirs)), restore(dir, &fresh);
+        }
+    done(&t);
+}
+
+static void all_behind_links(void) { /* every other file in .git: when it is a link it is an error, or not looked at */
+    static const char *const commit = "commit --allow-empty -m x";
+    static const struct {
+        const char *at, *text; /* NULL: a directory */
+        const char *lines[4];
+    } ways[] = {{"MERGE_HEAD", "%H\n", {"commit --allow-empty -m x", "commit", "status", 0}}, {"MERGE_MSG", "SECRET\n", {"commit --allow-empty -m x", 0, 0, 0}}, {"MERGE_MODE", "", {"commit --allow-empty -m x", 0, 0, 0}},
+                {"AUTO_MERGE", "%H\n", {"commit --allow-empty -m x", 0, 0, 0}}, {"SQUASH_MSG", "SECRET\n", {"commit --allow-empty -m x", 0, 0, 0}}, {"CHERRY_PICK_HEAD", "%H\n", {"commit --allow-empty -m x", 0, 0, 0}},
+                {"REVERT_HEAD", "%H\n", {"commit --allow-empty -m x", 0, 0, 0}}, {"rebase-merge", 0, {"commit --allow-empty -m x", 0, 0, 0}}, {"rebase-apply", 0, {"commit --allow-empty -m x", 0, 0, 0}},
+                {"config", "[user]\n\tname = SECRET\n", {"status", "config a.b c", "commit --allow-empty -m x", "gc"}}, {"config.worktree", "[user]\n\tname = SECRET\n", {"status", "commit --allow-empty -m x", "gc", 0}},
+                {"shallow", "%H\n", {"log", "gc", 0, 0}}, {"info/exclude", "*.txt\n", {"status", "add -A", 0, 0}}, {"info/attributes", "* text\n", {"status", "add -A", 0, 0}}, {"info", 0, {"status", "add -A", 0, 0}},
+                {"objects/info/alternates", "SECRET\n", {"status", "log", "gc", 0}}, {0, 0, {0, 0, 0, 0}}};
+    static const char *const trees[] = {"worktrees", "worktrees/evil", "worktrees/evil/HEAD", 0}, *const dirs[] = {"objects", "objects/info", "objects/pack", "refs", "refs/heads", "refs/tags", "info", "hooks", 0};
+    static const char *const lines[] = {"status", "log --all", "add -A", "commit --allow-empty -m x", "branch new", "branch -D side", "branch -m new newer", "tag -a t -m t", "checkout --detach side", "config a.b c", "fsck --strict", "gc --prune=now", "reset --hard", "checkout -f main", 0};
+    const char *dir = P("%s/r7-p1-02", W), *own = P("%s/.git", dir), *out = P("%s/r7-p1-02.out", W), *to = P("%s/x", out), *file;
+    agit_oid side;
+    tree fresh = {0}, theirs = {0};
+    text t = {0};
+    agit *g;
+    size_t m;
+    int i, k, v, bad, objects = 0;
+    add_side(dir, &side);
+    CHECK(!in(dir, 0, "config extensions.worktreeconfig true")), walk(&fresh, dir, 1);
+    now_at = "packed-refs is a directory", ag_mkdirs(U, P("%s/packed-refs", own));
+    CHECK(faults(dir, "--json fsck --strict", "/packed-refs' is damaged") > 0 && gc_refuses(dir, dir) && in(dir, 0, "branch") == 1 && in(dir, 0, "branch -D side") == 1), restore(dir, &fresh);
+    now_at = "a branch of another working tree", puts_to(P("%s/worktrees/w/HEAD", own), "ref: refs/heads/side\n");
+    g = opened(dir), CHECK(cmd(g, 0, "branch -D side") == 1 && strstr(agit_error(g), "checked out")), agit_free(g), restore(dir, &fresh);
+    if (!ag_symlink(U, "nowhere", P("%s/link6", W))) return; /* Windows, when this user may not make links: interop_parity.py has junctions */
+    for (i = 0; ways[i].at; i++)
+        for (k = 0; k < 3; k++) {
+            now_at = P("%s -> %s", ways[i].at, k == 0 ? "a good one" : k == 1 ? "a directory" : "nothing");
+            file = P("%s/%s", own, ways[i].at), ag_rmtree(U, out), ag_rmtree(U, file), lead_away(file, to);
+            if (!k && ways[i].text) puts_to(to, P(ways[i].text, &side));
+            if (k == 1 || !(k || ways[i].text)) puts_to(P("%s/exclude", to), "*.txt\n");
+            theirs.n = 0, walk(&theirs, out, 1);
+            for (v = 0; v < 4 && ways[i].lines[v]; v++) CHECK(refused(dir, ways[i].lines[v], file) && as_it_was(out, &theirs));
+            if (ag_starts(ways[i].at, "MERGE_")) CHECK(!in(dir, 0, k ? "reset --hard" : "checkout -f main") && !has(file) && as_it_was(out, &theirs)); /* the link goes, and only that */
+            restore(dir, &fresh);
+        }
+    for (i = 0; trees[i]; i++) {
+        now_at = P("%s is a link, and what is there has the branch side", trees[i]);
+        file = P("%s/%s", own, trees[i]), ag_rmtree(U, file), puts_to(P("%s/evil/HEAD", out), "ref: refs/heads/side\n");
+        ag_mkparents(U, file), CHECK(!!ag_symlink(U, P("%s%s", out, trees[i] + 9), file) && !in(dir, 0, "branch -D side") && holds(P("%s/evil/HEAD", out), "ref: refs/heads/side\n")), restore(dir, &fresh);
+    }
+    now_at = "the commondir of a working tree is a link", puts_to(P("%s.w/.git", dir), P("gitdir: %s/worktrees/w\n", own));
+    CHECK(!in(P("%s.w", dir), 0, "log -1")), file = P("%s/worktrees/w/commondir", own), lead_away(file, to), CHECK(refused(P("%s.w", dir), "log -1", file) && refused(P("%s.w", dir), commit, file)), restore(dir, &fresh);
+    for (i = 0; i < 2; i++) { /* the names lead to another repository, which is a good one */
+        now_at = i ? "worktrees/ is a link" : "worktrees/w is a link", file = P(i ? "%s/worktrees" : "%s/worktrees/w", own), lead_away(file, to), puts_to(P(i ? "%s/w/commondir" : "%s/commondir", to), P("%s/y\n", out));
+        ag_rmtree(U, P("%s/y", out)), CHECK(!in(W, 0, P("init --bare %s/y", out))), theirs.n = 0, walk(&theirs, out, 1);
+        CHECK(refused(P("%s.w", dir), "gc", file) && refused(P("%s.w", dir), "branch", file) && refused(P("%s.w", dir), "config a.b c", file) && refused(P("%s.w", dir), "tag x " NOWHERE, file) && as_it_was(out, &theirs)), restore(dir, &fresh);
+    }
+    for (i = 0; i < 2; i++) {
+        now_at = i ? "refs/ is a link" : "packed-refs is a link", file = i ? P("%s/refs", own) : P("%s/packed-refs", own);
+        if (!i) puts_to(file, P("%H refs/heads/old\n", &side));
+        g = opened(dir), CHECK(!cmd(g, 0, "branch -a")), lead_away(file, to), theirs.n = 0, walk(&theirs, out, 1);
+        CHECK(cmd(g, &t, "branch -a") == 1 && !strstr(t.p, "old") && cmd(g, 0, commit) == 1 && cmd(g, 0, "branch new") == 1 && cmd(g, 0, "branch -D side") == 1 && cmd(g, 0, "log --all") == 1 && gc_refuses(dir, dir) && faults(dir, "--json fsck --strict", 0) > 0 && as_it_was(out, &theirs));
+        ag_unlink(U, file), ag_rename(U, to, file), CHECK(!cmd(g, 0, "branch -a") && !cmd(g, 0, "branch -D side")), agit_free(g), restore(dir, &fresh);
+    }
+    for (i = 0; dirs[i]; i++) {
+        now_at = P("init, where %s is a link already", dirs[i]), file = P("%s/r7-p1-02.new/.git/%s", W, dirs[i]);
+        ag_rmtree(U, P("%s/r7-p1-02.new", W)), ag_rmtree(U, out), ag_mkdirs(U, to), ag_mkparents(U, file), CHECK(!!ag_symlink(U, to, file));
+        theirs.n = 0, walk(&theirs, out, 1), CHECK(in(W, 0, P("init %s/r7-p1-02.new", W)) == 1 && as_it_was(out, &theirs) && !has(P("%s/r7-p1-02.new/.git/HEAD", W)));
+    }
+    puts_to(P("%s/info/attributes", own), "*.c text\n"), puts_to(P("%s/config.worktree", own), "[a]\n\tb = 1\n"), puts_to(P("%s/objects/info/alternates", own), "nowhere\n"), puts_to(P("%s/objects/info/commit-graph", own), "x\n"), puts_to(P("%s/objects/info/packs", own), "x\n");
+    puts_to(P("%s/objects/pack/multi-pack-index", own), "x\n"), puts_to(P("%s/packed-refs", own), P("%H refs/heads/old\n", &side)), puts_to(P("%s/ORIG_HEAD", own), P("%H\n", &side)), puts_to(P("%s/logs/HEAD", own), P(ZEROS " %H x <x> 1 +0000\tx\n", &side)), puts_to(P("%s/logs/refs/heads/side", own), P(ZEROS " %H x <x> 1 +0000\tx\n", &side));
+    puts_to(P("%s/MERGE_MSG", own), "x\n"), puts_to(P("%s/FETCH_HEAD", own), P("%H\t\tx\n", &side)), CHECK(!in(dir, 0, "fsck --strict")), fresh.n = 0, walk(&fresh, dir, 1);
+    for (m = 0; m < fresh.n; m++) {
+        file = fresh.a[m].path;
+        if (!ag_starts(file, P("%s/", own)) || (fresh.a[m].kind == AG_FILE && strlen(strrchr(file, '/')) == 39 && objects++ > 2)) continue;
+        now_at = P("%s is a link to a good one", file), ag_rmtree(U, out), lead_away(file, to), theirs.n = 0, walk(&theirs, out, 1);
+        for (bad = i = 0; lines[i]; i++) bad += in(dir, 0, lines[i]) == 1, CHECK(as_it_was(out, &theirs));
+        CHECK(bad || ag_ends(file, "/hooks") || ag_ends(file, "/description") || ag_ends(file, "/info/packs") || ag_ends(file, "/multi-pack-index") || ag_ends(file, "/commit-graph") || ag_ends(file, "/gitdir") || ag_ends(file, "w/commondir") || strstr(file, "/objects/")); /* nobody reads these, or not in this tree, or it is in no commit of these */
+        ag_unlink(U, file), restore(dir, &fresh);
+    }
+    done(&t);
+}
+
 static const struct part {
     const char *name;
     void (*fn)(void);
@@ -3362,7 +3554,7 @@ static const struct part {
              {"b-p2-01", cut_answers},
 #endif
              {"b-p2-02", used_again}, {"b-p2-03", odd_values},
-             {"a-r1-p0-1", own_trees}, {"a-r1-p0-2", false_trees}, {"a-r1-p1-1", false_types}, {"r2-p1-01", only_commits}, {"r2-p1-02", fsck_of_head}, {"r2-p2-01", false_skips}, {"r3-p1-01", amend_where_cut}, {"r3-p1-02", merge_heads}, {"r3-p1-03", damaged_heads}, {"r4-p1-01", gc_must_know}, {"r4-p1-02", every_ref}, {"r5-p0-01", refs_behind_links}, {"r5-p1-01", refs_of_each_tree}, {"r5-p1-02", what_files_hide}, {"r6-p0-01", files_behind_links}, {"r6-p1-01", refs_into_a_tree}, {"r6-p1-02", heads_behind_links},
+             {"a-r1-p0-1", own_trees}, {"a-r1-p0-2", false_trees}, {"a-r1-p1-1", false_types}, {"r2-p1-01", only_commits}, {"r2-p1-02", fsck_of_head}, {"r2-p2-01", false_skips}, {"r3-p1-01", amend_where_cut}, {"r3-p1-02", merge_heads}, {"r3-p1-03", damaged_heads}, {"r4-p1-01", gc_must_know}, {"r4-p1-02", every_ref}, {"r5-p0-01", refs_behind_links}, {"r5-p1-01", refs_of_each_tree}, {"r5-p1-02", what_files_hide}, {"r6-p0-01", files_behind_links}, {"r6-p1-01", refs_into_a_tree}, {"r6-p1-02", heads_behind_links}, {"r7-p0-01", objects_behind_links}, {"r7-p1-01", logs_behind_links}, {"r7-p1-02", all_behind_links},
              {"sweep-api", sweep_api}, {"sweep-writes", sweep_writes}, {"sweep-memory", sweep_memory}};
 
 typedef struct wish {

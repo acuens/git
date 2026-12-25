@@ -6,14 +6,23 @@
 
 /* ------------------------------------------------------------------ opening */
 
+static char *common_of(agit *g, const char *dir) { /* the .git directory; dir can be what one working tree has of its own */
+    char *file = ag_own(g, dir, "commondir"), *s;
+    size_t n = strlen(dir);
+    int up = 2;
+    ag_stat st;
+    if (ag_lstat(g, file, &st) != AG_FILE) return ag_strdup(g, dir);
+    while (n && up) up -= dir[--n] == '/';
+    ag_own(g, ag_strndup(g, dir, n), dir + n + 1); /* .git/worktrees/x: in .git nothing is a link */
+    s = ag_slurp(g, file, 65536, 0);
+    s[strcspn(s, "\r\n")] = 0;
+    return ag_abs(g, ag_join(g, dir, s));
+}
+
 static int is_git_dir(agit *g, const char *dir) {
     ag_stat st;
-    char *common = ag_slurp(g, ag_str(g, "%s/commondir", dir), 65536, 0);
     if (ag_lstat(g, ag_str(g, "%s/HEAD", dir), &st) == AG_NONE || st.kind == AG_DIR) return 0;
-    if (common) {
-        common[strcspn(common, "\r\n")] = 0;
-        dir = ag_abs(g, ag_join(g, dir, common));
-    }
+    dir = common_of(g, dir);
     return ag_isdir(g, ag_str(g, "%s/objects", dir)) && ag_isdir(g, ag_str(g, "%s/refs", dir));
 }
 
@@ -53,12 +62,10 @@ static void assemble(agit *old, void *arg) {
     opening *o = (opening *)arg;
     agit *g = &o->next;
     const char *dir = o->dir, *work = o->work, *v;
-    char *common = ag_slurp(g, ag_str(g, "%s/commondir", dir), 65536, 0);
     int64_t version;
     (void)old;
-    if (common) common[strcspn(common, "\r\n")] = 0;
     g->dir = kept(g, ag_strdup(g, dir));
-    g->common = kept(g, common ? ag_abs(g, ag_join(g, dir, common)) : ag_strdup(g, dir));
+    g->common = kept(g, common_of(g, dir));
     ag_cfg_load(g);
     version = ag_get_int(g, "core.repositoryformatversion", 0);
     if (version < 0 || version > 1) ag_fail(g, AGIT_ERR_UNSUPPORTED, "the repository has the format version %l", version);
@@ -212,7 +219,7 @@ char *ag_init_repo(agit *g, const char *path, const char *branch, int bare, int 
     if (!branch) branch = ag_get(g, "init.defaultbranch");
     if (!branch || !*branch) branch = "main";
     name = ag_branch_ref(g, branch);
-    AG_EACH(d, dirs) ag_mkdirs(g, ag_str(g, "%s/%s", dir, d));
+    AG_EACH(d, dirs) ag_mkdirs(g, ag_own(g, dir, d));
     ag_fmt(g, &c, "[core]\n\trepositoryformatversion = 0\n\tfilemode = %s\n\tbare = %s\n", AG_WIN ? "false" : "true", bare ? "true" : "false");
     if (!bare) ag_puts(g, &c, "\tlogallrefupdates = true\n");
     ag_spit(g, ag_str(g, "%s/description", dir), about, sizeof about - 1);

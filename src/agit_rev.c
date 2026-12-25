@@ -275,7 +275,7 @@ void ag_rev_must(agit *g, const char *spec, int type, agit_oid *id) {
 /* ------------------------------------------------------------------ shallow */
 
 void ag_shallow_load(agit *g) {
-    char *file = ag_str(g, "%s/shallow", g->common), *text = ag_slurp(g, file, 1 << 26, 0), *s;
+    char *text = ag_slurp_own(g, g->common, "shallow", 1 << 26, 0), *s;
     size_t cap = 0, n;
     if (g->shallow) ag_free(g->shallow->a), ag_free(g->shallow);
     g->shallow = 0;
@@ -285,12 +285,12 @@ void ag_shallow_load(agit *g) {
         agit_oid id;
         n = strcspn(s, "\n");
         if (!n) continue;
-        if (n < 40 || !ag_oid_hex(s, &id)) ag_fail(g, AGIT_ERR_CORRUPT, "'%s' is damaged", file);
+        if (n < 40 || !ag_oid_hex(s, &id)) ag_fail(g, AGIT_ERR_CORRUPT, "'%s' is damaged", ag_own(g, g->common, "shallow"));
         AG_ROOM(g, g->shallow->a, g->shallow->n, cap, agit_oid);
         ag_keep(g, g->shallow->a);
         g->shallow->a[g->shallow->n++] = id;
     }
-    ag_free(text), ag_free(file);
+    ag_free(text);
 }
 
 int ag_is_shallow(agit *g, const agit_oid *id) {

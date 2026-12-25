@@ -224,6 +224,11 @@ int ag_lstat(agit *g, const char *path, ag_stat *st); /* the kind */
 int ag_stat_follow(agit *g, const char *path, ag_stat *st);
 int ag_isdir(agit *g, const char *path);
 
+/* Inside of a .git directory no link is followed, on the whole way: what is behind it is not of this repository. The
+ * directory itself may be one. All that is read, written or removed there by a name of its own is named by these */
+size_t ag_linked(agit *g, char *path, size_t n); /* the length of the part of it that is a link, 0: none; the first n bytes are not looked at */
+char *ag_own(agit *g, const char *dir, const char *name); /* dir/name; AGIT_ERR_SECURITY when a link is on the way, or it is one */
+
 enum { AG_READ = 0, AG_CREATE = 1 /* it must not exist */, AG_TRUNC = 2, AG_APPEND = 3 };
 typedef struct ag_file { /* a block with a drop function: closed when freed, and removed unless committed */
     struct ag_file *next; /* in rt->files */
@@ -242,12 +247,14 @@ void ag_write_at(agit *g, ag_file *f, uint64_t off, const void *p, size_t n);
 uint64_t ag_size(agit *g, ag_file *f);
 void ag_sync(agit *g, ag_file *f);
 void ag_close(ag_file *f); /* what was written stays */
+void ag_drop(agit *g, ag_file *f); /* it is removed */
 ag_file *ag_lock(agit *g, const char *path); /* "path.lock", made here and now; AGIT_ERR_CONFLICT when it is there */
 ag_file *ag_temp(agit *g, const char *dir, const char *base); /* a new file in dir */
 void ag_finish(agit *g, ag_file *f, const char *to); /* closed and renamed; to NULL: f->final */
 
 /* a whole file; NULL when there is none, or it is not a file. Over max: AGIT_ERR_LIMIT */
 char *ag_slurp(agit *g, const char *path, size_t max, size_t *n);
+char *ag_slurp_own(agit *g, const char *dir, const char *name, size_t max, size_t *n); /* of ag_own() */
 void ag_spit(agit *g, const char *path, const void *p, size_t n); /* through a lock */
 int ag_mkdir(agit *g, const char *path); /* 1 made, 0 there already */
 void ag_mkdirs(agit *g, const char *path);     /* with those above it */
@@ -818,6 +825,7 @@ char *ag_rel(agit *g, const char *path);      /* seen from the current directory
 char *ag_detached(agit *g, int *at);          /* what HEAD was detached at (*at 0: and has moved since); "" */
 char *ag_head_name(agit *g);                  /* the current branch, NULL when HEAD is detached */
 char *ag_branch_ref(agit *g, const char *name); /* refs/heads/name; fails when that is no name for a branch */
+ag_name *ag_trees(agit *g, size_t *n); /* the .git directory of every working tree, the main one first, and links, which are not followed */
 int ag_checked_out(agit *g, const char *ref); /* 1 here, 2 in another working tree of this repository */
 void ag_new_branch(agit *g, const char *name, const char *start, int force, int track);
 void ag_track(agit *g, const char *branch, const char *ref); /* ref is its upstream from now on, when it can be one */

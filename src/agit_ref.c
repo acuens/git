@@ -55,29 +55,12 @@ static const char *home_of(const agit *g, const char *dir, const char *name) {
                                                                                                                                                      : dir;
 }
 
-static int linked(agit *g, char *file, size_t n) { /* is a part of it that ends behind the first n bytes a symbolic link? */
-    ag_stat st;
-    char c = '/';
-    int kind = AG_DIR;
-    while (kind == AG_DIR && c) {
-        n += 1 + strcspn(file + n + 1, "/"), c = file[n], file[n] = 0;
-        kind = ag_lstat(g, file, &st), file[n] = c;
-    }
-    return kind == AG_LINK;
-}
+static char *log_of(agit *g, const char *name) { return ag_own(g, home_of(g, g->dir, name), ag_str(g, "logs/%s", name)); }
 
-static char *log_of(agit *g, const char *name) { /* what is behind a link is no log of this repository: neither read nor changed */
-    const char *home = home_of(g, g->dir, name);
-    char *file = ag_str(g, "%s/logs/%s", home, name);
-    if (linked(g, file, strlen(home))) ag_fail(g, AGIT_ERR_SECURITY, "the log '%s' is behind a symbolic link", file);
-    return file;
-}
-
-/* a link can lead anywhere: what is behind it is no ref. refs/ itself can be one, when repositories share it */
-static int astray(agit *g, const char *dir, const char *name) {
+static int astray(agit *g, const char *dir, const char *name) { /* a link can lead anywhere: what is behind it is no ref */
     const char *home = home_of(g, dir, name);
     char *file = ag_str(g, "%s/%s", home, name);
-    const int is = *home && linked(g, file, strlen(home) + (ag_starts(name, "refs/") && !strcmp(home, g->common) ? 5 : 0));
+    const int is = *home && ag_linked(g, file, strlen(home));
     ag_free(file);
     return is;
 }
@@ -112,6 +95,7 @@ static struct ag_packed *packed(agit *g) {
         return p;
     }
     unload(g);
+    if (st.kind != AG_NONE && st.kind != AG_FILE) goto wrong;
     p = AG_NEW(g, struct ag_packed);
     p->st = st;
     text = ag_slurp(g, file, (size_t)AGIT_MAX_REFS * 512, &n);
@@ -267,12 +251,12 @@ ag_ref_ent *ag_refs_raw(agit *g, const char *dir, const char *prefix, int raw, s
     l.prefix = prefix, l.dir = dir ? dir : g->dir, l.raw = raw & 1;
     g->bad_refs = 0;
     AG_ROOM(g, l.a, l.n, l.cap, ag_ref_ent);
+    ag_own(g, dir && *dir ? dir : g->common, "refs");
     if (dir && *dir) {
-        if (strcmp(dir, g->common) && linked(g, ag_str(g, "%s/refs", dir), strlen(g->common))) ag_fail(g, AGIT_ERR_SECURITY, "'%s/refs' is behind a symbolic link", dir);
         AG_EACH(l.prefix, own) walk(g, &l, dir, "refs", 0);
     } else walk(g, &l, g->common, "refs", 0);
     if (!dir && strcmp(g->common, g->dir)) {
-        if (!linked(g, ag_str(g, "%s/refs", g->dir), strlen(ag_starts(g->dir, g->common) ? g->common : g->dir))) walk(g, &l, g->dir, "refs", 0);
+        if (!ag_linked(g, ag_str(g, "%s/refs", g->dir), strlen(g->dir))) walk(g, &l, g->dir, "refs", 0);
         else if (ag_starts("refs/", prefix)) enter(g, &l, ag_strdup(g, "refs/"));
     }
     files = l.n;
@@ -534,7 +518,7 @@ static ag_ref_ent *unpacked(agit *g, size_t more, size_t *n) {
 
 static void delete_ref(agit *g, void *arg) {
     update *u = (update *)arg;
-    char *file, *log, *t = 0, *lock;
+    char *file, *log, *t = 0;
     agit_oid id;
     ag_file *f;
     const struct ag_packed *p;
@@ -563,9 +547,7 @@ static void delete_ref(agit *g, void *arg) {
     }
     if (kind) ag_unlink(g, file);
     if (ag_lstat(g, log, &st) != AG_DIR) ag_unlink(g, log); /* a directory: of the branch that this one was renamed to */
-    lock = ag_strdup(g, f->path);
-    ag_close(f);
-    ag_unlink(g, lock);
+    ag_drop(g, f);
     prune_dirs(g, log, stop_at(g, u->name, log));
     prune_dirs(g, file, stop_at(g, u->name, file));
 }
@@ -600,24 +582,20 @@ void ag_pack_refs(agit *g) { /* none is left out because its object is missing: 
     for (i = 0; i < n; i++)
         if (!a[i].sym) a[k++] = a[i];
     if (!k) {
-        char *t = ag_strdup(g, f->path);
-        ag_close(f);
-        ag_unlink(g, t);
+        ag_drop(g, f);
         return;
     }
     put_packed(g, f, a, k);
     for (i = 0; i < k; i++) { /* now the files are not needed, unless they have changed since */
-        char *file = ag_str(g, "%s/%s", g->common, a[i].name), *t = 0, *lock;
+        char *file = ag_str(g, "%s/%s", g->common, a[i].name), *t = 0;
         agit_oid id;
         ag_stat st;
         ag_file *l;
-        if (!*home_of(g, "", a[i].name) || linked(g, file, strlen(g->common))) continue; /* through a link it is a file of somebody else */
+        if (!*home_of(g, "", a[i].name) || ag_linked(g, file, strlen(g->common))) continue; /* through a link it is a file of somebody else */
         if (ag_lstat(g, file, &st) != AG_FILE) continue;
         l = ag_lock(g, file);
         if (loose(g, g->dir, a[i].name, &id, &t) == 1 && ag_oid_eq(&id, &a[i].id)) ag_unlink(g, file);
-        lock = ag_strdup(g, l->path);
-        ag_close(l);
-        ag_unlink(g, lock);
+        ag_drop(g, l);
         prune_dirs(g, file, stop_at(g, a[i].name, file));
     }
 }

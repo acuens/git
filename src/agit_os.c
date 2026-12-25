@@ -227,6 +227,26 @@ int ag_isdir(agit *g, const char *path) {
     return ag_stat_follow(g, path, &st) == AG_DIR;
 }
 
+size_t ag_linked(agit *g, char *path, size_t n) {
+    const size_t k = g->common ? strlen(g->common) : n;
+    ag_stat st;
+    char c = '/';
+    int kind = AG_DIR;
+    if (k < n && !strncmp(path, g->common, k) && path[k] == '/') n = k; /* .git/worktrees/x is in .git, too */
+    while (kind == AG_DIR && c) {
+        n += 1 + strcspn(path + n + 1, "/"), c = path[n], path[n] = 0;
+        kind = ag_lstat(g, path, &st), path[n] = c;
+    }
+    return kind == AG_LINK ? n : 0;
+}
+
+char *ag_own(agit *g, const char *dir, const char *name) {
+    char *path = ag_str(g, "%s/%s", dir, name);
+    const size_t n = ag_linked(g, path, strlen(dir));
+    if (n) path[n] = 0, ag_fail(g, AGIT_ERR_SECURITY, "'%s' is a symbolic link, and not followed", path);
+    return path;
+}
+
 /* ------------------------------------------------------------------ files */
 
 static void shut(int64_t h) {
@@ -516,6 +536,14 @@ char *ag_slurp(agit *g, const char *path, size_t max, size_t *n) {
     return ag_cstr(g, &b);
 }
 
+char *ag_slurp_own(agit *g, const char *dir, const char *name, size_t max, size_t *n) {
+    char *path = ag_own(g, dir, name), *text;
+    ag_stat st;
+    text = ag_lstat(g, path, &st) == AG_FILE ? ag_slurp(g, path, max, n) : 0;
+    ag_free(path);
+    return text;
+}
+
 void ag_spit(agit *g, const char *path, const void *p, size_t n) {
     ag_file *f = ag_lock(g, path);
     ag_write(g, f, p, n);
@@ -574,6 +602,13 @@ int ag_unlink(agit *g, const char *path) {
     if (missing()) return 0;
 #endif
     io_fail(g, "remove", path);
+}
+
+void ag_drop(agit *g, ag_file *f) {
+    char *name = ag_strdup(g, f->path);
+    ag_close(f);
+    ag_unlink(g, name);
+    ag_free(name);
 }
 
 int ag_rmdir(agit *g, const char *path) {

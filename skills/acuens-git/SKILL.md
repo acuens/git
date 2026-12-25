@@ -123,12 +123,14 @@ none. Bytes that are not UTF-8 become U+FFFD.
   there; also where git goes on: a symbolic ref that leads in a circle or to what is no name of a ref, and the `HEAD`
   of any working tree. One that leads to a branch that has gone is all right for `gc`, and an error for `fsck`.
   What only one working tree has (`refs/bisect/`, `refs/worktree/`, `refs/rewritten/`) counts from all of them.
-- A symbolic link or a junction below `.git/refs/` is not followed: names that go through it are damaged refs, for
-  `fsck` and `gc` too, and all short names are when `.git/refs/tags` is one. `.git/refs` itself may be a link; `gc`
-  leaves the files behind it alone. `packed-refs` is damaged when it names something outside of `refs/`.
-- The same goes for `HEAD` and names like `ORIG_HEAD`: git still reads a `HEAD` that is a link to `refs/heads/main`,
-  here it must be a file with `ref: refs/heads/main`. And for `.git/worktrees` and what is in it: `fsck` reports a
-  link there, `gc` fails. A command that would write, move or remove a log fails when a part of `.git/logs/...` is one.
+- Nothing in `.git/` is followed when it is a symbolic link or a junction, and a command that needs it fails, where git
+  goes on: neither the files (`config`, `index`, `HEAD`, `MERGE_HEAD`, `logs/`, `info/`, `worktrees/`...) nor
+  `objects/` and what is in it. So a `.git` that git-new-workdir has made cannot be used. To share objects that are
+  only read, name their directory in the text file `objects/info/alternates`: that one can be a link. `.git` itself can
+  be one, and so can `~/.gitconfig` and `GIT_INDEX_FILE`.
+- Names that go through a link below `.git/refs/` are damaged refs, for `fsck` and `gc` too, and all short names are
+  when `.git/refs/tags` is one. A `HEAD` that is a link to `refs/heads/main` is damaged, too: it must be a file with
+  `ref: refs/heads/main`. `packed-refs` is damaged when it names something outside of `refs/`.
 
 Environment as with git: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CEILING_DIRECTORIES`, `GIT_AUTHOR_*`,
 `GIT_COMMITTER_*`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT`,

@@ -72,7 +72,8 @@ one cannot be read, nothing is removed. Deltas of an existing pack are taken ove
 spaces, as `GIT~1`, as a stream (`.git::$INDEX_ALLOCATION`) or with characters that HFS+ ignores; on Windows also no
 device names, colons, control characters or trailing dots. `agit_check_path` and the prefix of `archive`, which know
 no system, keep to all of these rules. Before a file is written, each directory above it must be a real one: a link is
-never followed (`reachable`).
+never followed (`reachable`). Nor is one inside of `.git/`, to read, to write or to remove: `ag_own` makes the path of
+what has a name of its own there, and fails when a part of it is a link.
 
 ## Index and working tree
 

@@ -197,9 +197,9 @@ static char *user_file(agit *g, const char *key, const char *name) {
 ag_ignore *ag_ignore_new(agit *g) {
     ag_ignore *ig = AG_NEW(g, ag_ignore);
     ig->exclude[0] = parse(g, ag_slurp(g, user_file(g, "core.excludesfile", "ignore"), 1 << 24, 0), "", 0);
-    ig->exclude[1] = parse(g, ag_slurp(g, ag_str(g, "%s/info/exclude", g->common), 1 << 24, 0), "", 0);
+    ig->exclude[1] = parse(g, ag_slurp_own(g, g->common, "info/exclude", 1 << 24, 0), "", 0);
     ig->attributes[0] = parse(g, ag_slurp(g, user_file(g, "core.attributesfile", "attributes"), 1 << 24, 0), "", 1);
-    ig->attributes[1] = parse(g, ag_slurp(g, ag_str(g, "%s/info/attributes", g->common), 1 << 24, 0), "", 1);
+    ig->attributes[1] = parse(g, ag_slurp_own(g, g->common, "info/attributes", 1 << 24, 0), "", 1);
     ig->autocrlf = ag_get(g, "core.autocrlf");
     ig->eol = ag_get(g, "core.eol");
     return ig;

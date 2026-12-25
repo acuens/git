@@ -11,7 +11,7 @@ static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24), p[1] = (u
 
 char *ag_index_path(agit *g) {
     const char *e = ag_getenv(g, "GIT_INDEX_FILE");
-    return e && *e ? ag_abs(g, e) : ag_str(g, "%s/index", g->dir);
+    return e && *e ? ag_abs(g, e) : ag_own(g, g->dir, "index");
 }
 
 static int cmp(const ag_ent *a, const char *path, int stage) {

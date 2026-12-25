@@ -357,19 +357,18 @@ char *ag_head_name(agit *g) { /* the branch, NULL when detached */
 }
 
 int ag_checked_out(agit *g, const char *full) {
-    const char *s = g->work ? ag_symref(g, "HEAD") : 0, *dir = g->common;
-    ag_name *a;
-    size_t n, i = 0;
+    const char *s = g->work ? ag_symref(g, "HEAD") : 0;
+    const ag_name *tree;
+    size_t n = 0, i;
     if (s && !strcmp(s, full)) return 1;
-    a = ag_list(g, ag_str(g, "%s/worktrees", g->common), &n);
-    for (;;) { /* the main working tree, then the linked ones */
-        if (strcmp(dir, g->dir) && (i || !ag_get_bool(g, "core.bare", 0))) {
-            char *head = ag_slurp(g, ag_str(g, "%s/HEAD", dir), 4096, 0);
-            if (head && ag_starts(head, "ref: ") && !strcmp(head + 5, ag_str(g, "%s\n", full))) return 2;
-        }
-        if (i == n) return 0;
-        dir = ag_str(g, "%s/worktrees/%s", g->common, a[i++].name);
+    for (tree = ag_trees(g, &n), i = 0; i < n; i++) {
+        const char *file = ag_str(g, "%s/HEAD", tree[i].name), *head;
+        ag_stat st;
+        if (tree[i].kind != AG_DIR || !strcmp(tree[i].name, g->dir) || (!i && ag_get_bool(g, "core.bare", 0)) || ag_lstat(g, file, &st) != AG_FILE) continue;
+        head = ag_slurp(g, file, 4096, 0);
+        if (head && ag_starts(head, "ref: ") && !strcmp(head + 5, ag_str(g, "%s\n", full))) return 2;
     }
+    return 0;
 }
 
 static void not_checked_out(agit *g, const char *ref) {

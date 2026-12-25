@@ -26,12 +26,12 @@ static int head_tree(agit *g, agit_oid *commit, agit_oid *tree) {
 
 static int state(agit *g, const char *name) { /* .git/MERGE_HEAD and the like */
     ag_stat st;
-    return ag_lstat(g, ag_str(g, "%s/%s", g->dir, name), &st) != AG_NONE;
+    return ag_lstat(g, ag_own(g, g->dir, name), &st) != AG_NONE;
 }
 
-static void end_merge(agit *g) {
+static void end_merge(agit *g, int now) { /* 0: only whether these files are what they should be */
     const char *name;
-    AG_EACH(name, "MERGE_HEAD\0MERGE_MSG\0MERGE_MODE\0AUTO_MERGE\0SQUASH_MSG\0CHERRY_PICK_HEAD\0REVERT_HEAD\0") ag_unlink(g, ag_str(g, "%s/%s", g->dir, name));
+    AG_EACH(name, "MERGE_HEAD\0MERGE_MSG\0MERGE_MODE\0AUTO_MERGE\0SQUASH_MSG\0CHERRY_PICK_HEAD\0REVERT_HEAD\0") now ? ag_unlink(g, ag_str(g, "%s/%s", g->dir, name)) : state(g, name);
 }
 
 static void put_line(agit *g, ag_buf *b, const agit_oid *id) { /* the first line of a commit's message */
@@ -740,6 +740,7 @@ void ag_cmd_commit(agit *g, ag_args *a) {
     if (who && reset_author) ag_fail(g, AGIT_ERR_ARG, "--author and --reset-author exclude each other");
     if (state(g, "CHERRY_PICK_HEAD") || state(g, "REVERT_HEAD") || state(g, "rebase-merge") || state(g, "rebase-apply"))
         ag_fail(g, AGIT_ERR_UNSUPPORTED, "a cherry-pick, revert or rebase of git is under way: finish it with git");
+    end_merge(g, 0);
     ix = ag_index_read(g, 1);
     has_head = head_tree(g, &head, &base);
     x.ix = ix, x.ig = ag_ignore_new(g);
@@ -788,7 +789,7 @@ void ag_cmd_commit(agit *g, ag_args *a) {
         }
         if (state(g, "MERGE_HEAD")) { /* a commit on each line, and nothing else: the merge ends below */
             size_t size = 0;
-            const char *s = ag_slurp(g, ag_str(g, "%s/MERGE_HEAD", g->dir), 65536, &size), *start = s;
+            const char *s = ag_slurp_own(g, g->dir, "MERGE_HEAD", 65536, &size), *start = s;
             do {
                 if (!s || !ag_oid_hex(s, &id)) ag_fail(g, AGIT_ERR_CORRUPT, "MERGE_HEAD is corrupt");
                 s += 40, s += *s == '\r';
@@ -798,7 +799,7 @@ void ag_cmd_commit(agit *g, ag_args *a) {
                 parents[n++] = id;
             } while ((size_t)(s - start) < size);
         }
-        if (n > 1 && !has_msg && (text = ag_slurp(g, ag_str(g, "%s/MERGE_MSG", g->dir), 1 << 24, 0)) != 0) ag_puts(g, &msg, ag_clean_message(g, text, 1)), has_msg = 1;
+        if (n > 1 && !has_msg && (text = ag_slurp_own(g, g->dir, "MERGE_MSG", 1 << 24, 0)) != 0) ag_puts(g, &msg, ag_clean_message(g, text, 1)), has_msg = 1;
         if (n < 2 && !empty && (has_head ? ag_oid_eq(&base, &tree) : !ix->n)) {
             state_of st;
             if (g->rt->json) ag_fail(g, AGIT_ERR, "nothing to commit");
@@ -827,7 +828,7 @@ void ag_cmd_commit(agit *g, ag_args *a) {
     ag_fmt(g, &log, "commit%s: %s", amend ? " (amend)" : !has_head ? " (initial)" : n > 1 ? " (merge)" : "", ag_cstr(g, &subject));
     ag_ref_set(g, "HEAD", &id, has_head ? &head : &zero, ag_cstr(g, &log));
     ag_index_write(g, ix);
-    end_merge(g);
+    end_merge(g, 1);
     branch = ag_head_name(g);
     if (g->rt->json) {
         ag_changes c;
@@ -921,7 +922,7 @@ static void go(agit *g, const char *to, const going *w) {
     if (!w->force && ag_index_unmerged(ix)) ag_fail(g, AGIT_ERR_CONFLICT, "the index has conflicts that must be settled first");
     if (w->force || !had || !ag_oid_eq(&tree, &old_tree)) ag_checkout(g, ix, had ? &old_tree : 0, &tree, w->force), ag_index_write(g, ix);
     else ag_index_refresh(g, ix);
-    if (w->force) end_merge(g);
+    if (w->force) end_merge(g, 1);
     name = ag_str(g, "checkout: moving from %s to %s", from ? from : had ? ag_str(g, "%H", &old) : "(initial)", target);
     if (w->create) {
         const int existed = ag_ref(g, ref, &old_tree, 0);
@@ -1201,7 +1202,7 @@ void ag_cmd_reset(agit *g, ag_args *a) {
         if (had) ag_ref_set(g, "ORIG_HEAD", &old, 0, 0);
         ag_ref_set(g, "HEAD", &id, had ? &old : &zero, ag_str(g, "reset: moving to %s", rev));
     }
-    if (*how != 's') end_merge(g);
+    if (*how != 's') end_merge(g, 1);
     if (g->rt->json) {
         ag_json_begin(g, "reset", ",\"mode\":\"%s\",\"commit\":%i", how, had || skip ? &id : 0), json_changes(g, "unstaged", &c), ag_json_end(g, "");
     } else if (!g->rt->quiet) {

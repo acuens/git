@@ -563,7 +563,7 @@ int ag_pack_verify(agit *g, ag_pack *pk, int (*fn)(agit *g, void *ctx, const agi
 
 void ag_ipack_begin(agit *g, ag_ipack *ip) {
     memset(ip, 0, sizeof *ip);
-    ip->dir = ag_str(g, "%s/pack", g->odb->dirs[0]);
+    ip->dir = ag_own(g, g->common, "objects/pack");
     ag_mkdirs(g, ip->dir);
     ip->f = ag_temp(g, ip->dir, "tmp_pack_");
     agit_sha1_init(&ip->sha);
@@ -895,11 +895,8 @@ uint32_t ag_ipack_end(agit *g, ag_ipack *ip, agit_oid *name, int connected) {
         ag_rethrow(g, code);
     }
     if (ip->f) { /* nothing to keep */
-        char *t = ag_strdup(g, ip->f->path);
-        ag_close(ip->f);
+        ag_drop(g, ip->f);
         ip->f = 0;
-        ag_unlink(g, t);
-        ag_free(t);
     }
     ag_odb_scan(g);
     return e.count;

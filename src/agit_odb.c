@@ -10,18 +10,25 @@
 
 /* ------------------------------------------------------------------ where objects are */
 
+/* path is in the directory i. The first one is written to, and things are removed there: neither it nor what is in it may be
+ * a link. The others are only read */
+static void own(agit *g, size_t i, const char *path) {
+    if (!i) ag_free(ag_own(g, g->common, path + strlen(g->common) + 1));
+}
+
 static void add_dir(agit *g, const char *dir, int depth) {
     ag_odb *d = g->odb;
-    char *file, *text, *s, *own;
+    char *file, *text, *s, *kept;
     size_t i;
     for (i = 0; i < d->n_dirs; i++)
         if (!strcmp(d->dirs[i], dir)) return;
-    own = ag_strdup(g, dir);
+    kept = ag_strdup(g, dir);
     d->dirs = (char **)ag_realloc(g, d->dirs, (d->n_dirs + 1) * sizeof *d->dirs);
-    d->dirs[d->n_dirs++] = own;
-    ag_keep(g, own), ag_keep(g, d->dirs);
+    d->dirs[d->n_dirs++] = kept;
+    ag_keep(g, kept), ag_keep(g, d->dirs);
     if (depth >= 5) return;
     file = ag_str(g, "%s/info/alternates", dir);
+    own(g, (size_t)depth, file);
     text = ag_slurp(g, file, 1 << 20, 0);
     for (s = text; s && *s;) {
         char *e = s + strcspn(s, "\n"), *next = *e ? e + 1 : e;
@@ -75,12 +82,12 @@ void ag_odb_scan(agit *g) {
     size_t i, k, n;
     for (i = 0; i < d->n_dirs; i++) {
         char *dir = ag_str(g, "%s/pack", d->dirs[i]);
-        ag_name *a = ag_list(g, dir, &n);
+        ag_name *a = (own(g, i, dir), ag_list(g, dir, &n));
         for (k = 0; k < n; k++) {
             char *s = a[k].name, *path, *file;
             ag_pack *p, **at;
             ag_stat st;
-            if (!ag_ends(s, ".idx") || !ag_starts(s, "pack-")) continue;
+            if (a[k].kind != AG_FILE || !ag_ends(s, ".idx") || !ag_starts(s, "pack-")) continue;
             path = ag_str(g, "%s/%S", dir, s, strlen(s) - 4);
             for (p = d->packs; p && strcmp(p->path, path); p = p->next) {}
             file = ag_str(g, "%s.pack", path);
@@ -134,7 +141,10 @@ static char *in_file(agit *g, const agit_oid *id) {
     for (i = 0; i < g->odb->n_dirs; i++) {
         char *path = ag_loose_path(g, g->odb->dirs[i], id);
         ag_stat st;
-        if (ag_lstat(g, path, &st) == AG_FILE) return path;
+        if (ag_lstat(g, path, &st) == AG_FILE) {
+            own(g, i, path);
+            return path;
+        }
         ag_free(path);
     }
     return 0;
@@ -280,6 +290,7 @@ int ag_put_obj(agit *g, int type, const void *p, size_t n, agit_oid *out) {
         return 0;
     }
     path = ag_loose_path(g, g->odb->dirs[0], out);
+    own(g, 0, path);
     dir = ag_strndup(g, path, strlen(path) - 39);
     ag_mkdirs(g, dir);
     ag_fmt(g, &head, "%s %L%c", ag_type_name(type), (uint64_t)n, 0);
@@ -287,23 +298,18 @@ int ag_put_obj(agit *g, int type, const void *p, size_t n, agit_oid *out) {
     f = ag_temp(g, dir, "tmp_obj_");
     ag_write(g, f, z.p, z.n);
     if (ag_lstat(g, path, &st) == AG_NONE) ag_finish(g, f, path);
-    else {
-        char *t = ag_strdup(g, f->path);
-        ag_close(f);
-        ag_unlink(g, t);
-        ag_free(t);
-    }
+    else ag_drop(g, f);
     if (g->odb->loose[out->b[0]].read) g->odb->loose[out->b[0]].read = 0;
     ag_free(head.p), ag_free(z.p), ag_free(dir), ag_free(path);
     return 1;
 }
 
 /* one directory "xx": its names, fn != 0 stops */
-static int each_in(agit *g, const char *dir, unsigned first, int (*fn)(agit *g, void *ctx, const agit_oid *id, const char *path), void *ctx) {
-    char *sub = ag_str(g, "%s/%02x", dir, first), hex[41];
+static int each_in(agit *g, size_t at, unsigned first, int (*fn)(agit *g, void *ctx, const agit_oid *id, const char *path), void *ctx) {
+    char *sub = ag_str(g, "%s/%02x", g->odb->dirs[at], first), hex[41];
     size_t n = 0, i;
     int rc = 0;
-    ag_name *a = ag_list(g, sub, &n);
+    ag_name *a = (own(g, at, sub), ag_list(g, sub, &n));
     for (i = 0; i < n; i++) {
         agit_oid id;
         if (!rc && a[i].kind == AG_FILE && strlen(a[i].name) == 38) {
@@ -323,7 +329,7 @@ static int each_in(agit *g, const char *dir, unsigned first, int (*fn)(agit *g, 
 int ag_loose_each(agit *g, int (*fn)(agit *g, void *ctx, const agit_oid *id, const char *path), void *ctx) {
     unsigned i;
     int rc = 0;
-    for (i = 0; i < 256 && !rc; i++) rc = each_in(g, g->odb->dirs[0], i, fn, ctx);
+    for (i = 0; i < 256 && !rc; i++) rc = each_in(g, 0, i, fn, ctx);
     return rc;
 }
 
@@ -344,7 +350,7 @@ static void read_names(agit *g, unsigned k) {
     size_t i;
     if (d->loose[k].read) return;
     d->loose[k].n = 0;
-    for (i = 0; i < d->n_dirs; i++) each_in(g, d->dirs[i], k, note_name, &k);
+    for (i = 0; i < d->n_dirs; i++) each_in(g, i, k, note_name, &k);
     d->loose[k].read = 1;
 }
 

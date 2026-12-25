@@ -1129,14 +1129,14 @@ def part_audit():
     commit, tidies, looks, heads = "commit -q --allow-empty -m x", "gc -q --prune=now", "fsck --strict", "logs/refs/heads/"
     # what is a link, to what outside, where, what is run there, does it succeed: with git (None: that depends on its version), here
     cases = [("logs/HEAD", "", "r", commit, False, False), ("logs", "", "r", commit, True, False), (heads + "main", "", "r", commit, False, False), ("logs", "", "r", "branch new", True, False), (heads + "ext", "", "r", "branch ext/new", True, False), (heads + "sub", "", "r", "branch -D sub/x", True, False)]
-    cases += [(heads + "sub", "", "r", "branch -m sub/x new", True, False), (heads + "new", "", "r", "branch -m side new", True, False), ("logs/HEAD", "", "r", "branch -m main new", False, False), (sub + "commit-graphs", "commit-graphs", "r", tidies, True, True), (sub[:-1], "", "r", tidies, True, True)]
+    cases += [(heads + "sub", "", "r", "branch -m sub/x new", True, False), (heads + "new", "", "r", "branch -m side new", True, False), ("logs/HEAD", "", "r", "branch -m main new", False, False), (sub + "commit-graphs", "commit-graphs", "r", tidies, True, True), (sub[:-1], "", "r", tidies, True, False)]
     cases += [("refs/heads/ext", "", "r", "branch ext/a/b", True, False), ("refs/heads/ext", "", "r", "branch -D ext/a/b", False, False), ("refs/heads/ext", "", "r", "branch -D ext/x", False, False), ("worktrees/w/refs", "", "w", "branch -a", True, True)]
     cases += [(at, to, v, line, None if line == looks else True, False) for at, to, views in (("worktrees/evil", "wt", "rw"), ("worktrees", "", "r"), ("worktrees/w/refs", "", "rw")) for v in views for line in (looks, tidies)]
     if not WIN:  # links to files
         cases += [("logs/HEAD", "x", "r", commit, True, False), (heads + "sub/x", "x", "r", "branch -D sub/x", True, False), ("worktrees/w/HEAD", "wt/HEAD", "r", looks, None, False), ("worktrees/w/HEAD", "wt/HEAD", "r", tidies, True, False), ("ORIG_HEAD", "wt/HEAD", "r", tidies, True, False)]
 
     def placed(job, who):  # a copy with the other working tree in its place
-        top = os.path.join(base, "%s%d" % (who, job))
+        top = os.path.join(base, "%s%s" % (who, job))
         d, tree = os.path.join(top, "r"), os.path.join(top, "w")
         shutil.copytree(r, d), write(tree, ".git", "gitdir: %s/%s\n" % (d.replace(os.sep, "/"), w[:-1])), write(d, w + "gitdir", tree.replace(os.sep, "/") + "/.git\n")
         return top, d, tree
@@ -1184,6 +1184,48 @@ def part_audit():
             check(not good or a[5] == lonely and a[6] == 0, "git finds it here, " + what)
             mine = (at == ".git/") == (where == "r")
             check((b[1].rc == 0) == (good or not mine or name[:5] != "refs/") and (b[4] or not good or not mine), "git, " + what)
+    # R7-P0-01, R7-P1-01, R7-P1-02: what .git consists of, moved away, and a link in its place: git goes there, also to write and to remove
+    base = area("audit-behind")
+    status, made = "status --porcelain", {"logs/HEAD": "%s %s x <x> 1 +0000\tx\n" % (zero, here), w[5:] + "logs/HEAD": "%s %s x <x> 1 +0000\tx\n" % (zero, here), "packed-refs": lonely + " refs/heads/old\n", "MERGE_HEAD": lonely + "\n", "MERGE_MSG": "x\n", "shallow": here + "\n"}
+    cases = [(at, v, line) for at, views in (("objects", "r"), ("objects/info", "r"), ("objects/pack", "rw"), ("objects/" + here[:2], "r"), ("logs", "rw"), ("worktrees/w/logs", "rw"), ("refs", "rw"), ("worktrees", "rw"), ("worktrees/w", "rw")) for v in views for line in (tidies, looks)]
+    cases += [("objects", "r", commit), ("objects/pack", "r", commit), ("refs", "r", commit), ("refs", "r", "branch new"), ("worktrees", "w", commit), ("worktrees/w", "w", commit), ("info", "r", status)]
+    if not WIN:  # links to files
+        cases += [(at, "r", tidies) for at in ("index", "worktrees/w/index", "config", "packed-refs", "shallow", "MERGE_HEAD")] + [(at, "r", commit) for at in ("index", "MERGE_HEAD", "MERGE_MSG", "config")]
+        cases += [("worktrees/w/commondir", "w", status), ("info/exclude", "r", status), ("config", "r", "config a.b c"), ("packed-refs", "r", "branch -a")]
+
+    def moved(job):
+        at, where, line = cases[job]
+        both = []
+        for who, tool in (("a", ag), ("b", gt)):
+            top, d, tree = placed(job, who)
+            gt(tree, "reset", "-q", "--hard"), gt(d, "reset", "-q", "--hard"), write(d, w + "commondir", d.replace(os.sep, "/") + "/.git\n")
+            for name in made:
+                if name == at or at in ("logs", "worktrees/w/logs") and name == at + "/HEAD":
+                    write(d, ".git/" + name, made[name])
+            path, out = os.path.join(d, ".git", *at.split("/")), os.path.join(top, "out")
+            shutil.move(path, out), link(out, path)
+            for name in ("multi-pack-index", "tmp_obj_x", "tmp_pack_x") if at[:7] == "objects" and line == tidies else ():
+                write(out, name, "precious\n")
+            before = contents(top)
+            x = tool(d if where == "r" else tree, *line.split())
+            after = contents(top)
+            if os.path.lexists(path):  # git removes a MERGE_HEAD
+                os.rmdir(path) if WIN else os.remove(path)
+            shutil.move(out, path)
+            both.append((x, before == after, gt(d, "rev-parse", "main", "side", "sub/x").out.split() == [here.encode()] * 3, gt(d, "cat-file", "-e", lonely).rc == 0))
+            rmtree(top)
+        return job, both
+
+    def contents(top):  # a link is not followed
+        return {os.path.relpath(os.path.join(at, f), top): None if os.path.islink(os.path.join(at, f)) else read(at, f) for at, _, fs in os.walk(top) for f in fs}
+    if not WIN:  # nobody writes to it: whoever reads it waits for ever
+        d = placed("f", "a")[1]
+        os.remove(os.path.join(d, ".git", "index")), os.mkfifo(os.path.join(d, ".git", "index")), check(ag(d, *looks.split()).rc == 0 and ag(d, *tidies.split()).rc == 0, "an index that is a pipe")
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for job, (a, b) in pool.map(moved, range(len(cases))):
+            what = "%r: %r %r" % (cases[job], a, b)
+            check(a[0].rc == 1 and (b"is a symbolic link, and not followed" in a[0].err or cases[job][0] in ("refs", "packed-refs")) and all(a[1:]), "in place of a part of .git, " + what)
+            check(b[0].rc == 0 or cases[job][0] == "refs" and cases[job][2] == looks, "git, " + what)  # its fsck does not follow this one either, since 2.48
 
 
 PARTS = ["twin", "walk", "diffs", "paths", "ignore", "packs", "revs", "archive", "local", "http", "config", "audit"]
